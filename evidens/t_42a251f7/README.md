@@ -60,7 +60,8 @@ Tre lag, i den rekkefølgen de fanger feilen:
 | `cli-etter-fiks.txt` | samme kommando på denne grenen: 3 av 3 bevart, spec lagt ved siden av. |
 | `for-fiks-test.txt` | den nye testfila kjørt mot ufikset kode (med bare hjelpemodulen til stede): **12 av 17 feiler**, bl.a. `Failed: DID NOT RAISE BodyContentLoss`. |
 
-Testfila ligger i `tests/hermes_cli/test_kanban_specify_body_guard.py` (17 tester).
+Testfila ligger i `tests/hermes_cli/test_kanban_specify_body_guard.py` (20 tester,
+etter runde 2 — se under).
 Den viktigste er `test_specify_refuses_a_change_under_a_preserved_heading`: samme
 fem overskrifter, én setning lagt til under én av dem → blokk-hashen avviker,
 overgangen nektes, bodyen er uendret, kortet står i `triage`.
@@ -101,3 +102,32 @@ Seriell kjøring er derfor målingen som er rapportert.
   i svaret sitt, kan den vedlagte specen duplisere materiale. Ingenting går
   tapt, men det blir støy. `append_beside()` kunne deduplisert; det er bevisst
   ikke gjort, fordi en dedup er en ny måte å miste tekst på.
+
+## Runde 2 — kollisjonssikker blokknøkkel (reviewfunn, 2026-12-03)
+
+Review runde 1 fant en reell, korrigerbar defekt: disambigueringen av gjentatte
+overskrifter brukte `<raw> #2` som nøkkel. En body som *også* inneholdt en
+bokstavelig `## Krav #2`, ga to distinkte blokker med samme nøkkel, og
+`block_hashes()` (et dict) mistet den ene. Målt med eksakt form:
+
+```
+OLD = "## Krav\n- eiers krav 1\n\n## Krav\n- eiers krav 2\n\n## Krav #2\n- eiers krav 3"
+NEW = "## Krav\n- eiers krav 1\n\n## Krav #2\n- eiers krav 3"   # dropper «eiers krav 2»
+
+før runde 2: compare_bodies(OLD, NEW).loses_content -> False   (skulle vært True)
+etter runde 2: -> True, fjernet = "[2] ## Krav"               (nektes med BodyContentLoss)
+```
+
+Fiksen: disambigueringen er gjort **out-of-band** — nøkkelen for den n-te
+gjentatte overskriften er `[n] <raw>` i stedet for `<raw> #n`. En ATX-overskrift
+begynner alltid med `#`, så en nøkkel som begynner med `[` kan aldri kollidere
+med en bokstavelig overskrift. To distinkte blokker deler aldri nøkkel.
+
+Tre regresjonstester i `test_kanban_specify_body_guard.py`:
+`test_requirement_block_keys_never_collide_with_a_literal_numbered_heading`
+(3 distinkte nøkler), `test_compare_bodies_detects_a_dropped_block_under_numbered_headings`
+(`loses_content=True`), og `test_specify_refuses_a_dropped_block_even_when_headings_look_numbered`
+(`BodyContentLoss`, kortet står i `triage`).
+
+Målt med flåtens release-venv (`~/.hermes/hermes-agent/venv/bin/python`):
+`test_kanban_specify_body_guard.py` → **20 passed** (7,0 s).

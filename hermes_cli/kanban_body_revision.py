@@ -82,9 +82,17 @@ def requirement_blocks(body: Optional[str]) -> tuple[RequirementBlock, ...]:
     """Split ``body`` into requirement blocks keyed by their heading line.
 
     A block runs from one ATX heading (``#`` … ``######``) to the next heading
-    of any level. Repeated heading text is disambiguated with ``" #2"``, ``"
-    #3"`` … in document order, so a spec appended below an existing body can
-    never shadow the owner's block of the same name.
+    of any level. Repeated heading text is disambiguated with ``[2]``,
+    ``[3]`` … prefixed in document order, so a spec appended below an existing
+    body can never shadow the owner's block of the same name.
+
+    The prefix is a bracket, not a `` #N`` suffix, deliberately: an ATX
+    heading line always begins with ``#``, so a key that begins with ``[`` can
+    never equal a *literal* heading. The old ``" #2"`` suffix collided with a
+    body that genuinely contained a ``## Krav #2`` heading — two distinct
+    blocks shared one key, and ``block_hashes`` dropped one of them (measured
+    2026-12-03, review round 1 of this card). Two distinct blocks must never
+    share a key, so the disambiguation is out-of-band, not in-band text.
     """
     text = (body or "").replace("\r\n", "\n").replace("\r", "\n")
     if not text.strip():
@@ -105,7 +113,7 @@ def requirement_blocks(body: Optional[str]) -> tuple[RequirementBlock, ...]:
             flush()
             raw = line.rstrip()
             seen[raw] = seen.get(raw, 0) + 1
-            key = raw if seen[raw] == 1 else f"{raw} #{seen[raw]}"
+            key = raw if seen[raw] == 1 else f"[{seen[raw]}] {raw}"
             chunk = [line]
         else:
             chunk.append(line)

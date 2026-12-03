@@ -458,4 +458,52 @@ def test_repeated_heading_in_an_appended_spec_cannot_shadow_the_original():
     diff = body_rev.compare_bodies(old, extended)
     assert diff.loses_content is False
     assert diff.preserved == ("## Krav",)
-    assert "## Krav #2" in diff.added
+    assert "[2] ## Krav" in diff.added
+
+
+# ---------------------------------------------------------------------------
+# Collision safety: a literal ``## Krav #2`` heading must not share a key with
+# the disambiguated second ``## Krav`` (review round 1, 2026-12-03)
+# ---------------------------------------------------------------------------
+
+
+def test_requirement_block_keys_never_collide_with_a_literal_numbered_heading():
+    # A repeated heading is disambiguated *out-of-band* (``[2] …`` prefix), so
+    # the literal ``## Krav #2`` block and the second ``## Krav`` block are two
+    # distinct keys. The old ``" #2"`` suffix mapped both to ``## Krav #2`` and
+    # ``block_hashes`` silently dropped one of them.
+    old = "## Krav\n- eiers krav 1\n\n## Krav\n- eiers krav 2\n\n## Krav #2\n- eiers krav 3"
+    keys = [b.key for b in body_rev.requirement_blocks(old)]
+    assert keys == ["## Krav", "[2] ## Krav", "## Krav #2"]
+    assert len(keys) == len(set(keys)) == 3
+    assert len(body_rev.block_hashes(old)) == 3
+
+
+def test_compare_bodies_detects_a_dropped_block_under_numbered_headings():
+    old = "## Krav\n- eiers krav 1\n\n## Krav\n- eiers krav 2\n\n## Krav #2\n- eiers krav 3"
+    new = "## Krav\n- eiers krav 1\n\n## Krav #2\n- eiers krav 3"  # drops «eiers krav 2»
+
+    diff = body_rev.compare_bodies(old, new)
+    assert diff.loses_content is True
+    assert "[2] ## Krav" in diff.removed
+    assert "## Krav" in diff.preserved
+    assert "## Krav #2" in diff.preserved
+
+
+def test_specify_refuses_a_dropped_block_even_when_headings_look_numbered(kanban_home):
+    old = "## Krav\n- eiers krav 1\n\n## Krav\n- eiers krav 2\n\n## Krav #2\n- eiers krav 3"
+    new = "## Krav\n- eiers krav 1\n\n## Krav #2\n- eiers krav 3"
+
+    with kb.connect() as conn:
+        tid = _triage_with_body(conn, body=old)
+
+    with kb.connect() as conn, pytest.raises(body_rev.BodyContentLoss) as excinfo:
+        kb.specify_triage_task(conn, tid, body=new, author="specifier")
+
+    assert "[2] ## Krav" in excinfo.value.diff.removed
+
+    with kb.connect() as conn:
+        task = kb.get_task(conn, tid)
+    # Nothing was written: the drop was refused, the body and status are intact.
+    assert task.status == "triage"
+    assert task.body == old
