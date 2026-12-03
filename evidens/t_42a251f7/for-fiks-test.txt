@@ -1,0 +1,341 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+▶ pre-compiling bytecode cache
+▶ launching test runner
+Discovered 1 test files (~16 tests) under ['tests/hermes_cli/test_kanban_specify_body_guard.py']; running with -j 1
+[100.0% |    16/~16 | ✓ 4 | ✗12] ✗ tests/hermes_cli/test_kanban_specify_body_guard.py (4✓ 12✗, 9.4s)
+
+  ╔╍ Failed: tests/hermes_cli/test_kanban_specify_body_guard.py ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+  ║                 conn.execute(
+  ║                     "DELETE FROM task_body_revisions WHERE task_id = ?", (tid,)
+  ║                 )
+  ║             conn.rollback()
+  ║     
+  ║         # The deliberate hard delete of an ARCHIVED task still takes its history
+  ║         # with it — the trigger only guards the task's lifetime.
+  ║         with kb.connect() as conn:
+  ║             kb.archive_task(conn, tid)
+  ║             assert kb.delete_archived_task(conn, tid) is True
+  ║         with kb.connect() as conn:
+  ║ >           assert kb.list_body_revisions(conn, tid) == []
+  ║                    ^^^^^^^^^^^^^^^^^^^^^^
+  ║ E           AttributeError: module 'hermes_cli.kanban_db' has no attribute 'list_body_revisions'
+  ║ 
+  ║ tests/hermes_cli/test_kanban_specify_body_guard.py:403: AttributeError
+  ║ =========================== short test summary info ============================
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_refuses_a_change_under_a_preserved_heading
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_refusal_keeps_every_block_hash
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_task_appends_the_spec_beside_the_original_body
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_task_keeps_a_preserving_reply_as_is
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_task_still_specifies_a_oneliner
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_confirm_body_replace_allows_the_replacement_and_keeps_history
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_cli_requires_the_replace_flag_to_lose_a_block
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_cli_prints_the_diff_when_the_guard_refuses
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_every_body_version_is_stored_with_hash_and_actor
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_init_db_adds_the_revisions_table_to_an_existing_board
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_legacy_task_without_revision_rows_keeps_its_body_readable
+  ║ FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_revisions_refuse_update_and_refuse_delete_while_the_task_exists
+  ║ 12 failed, 4 passed in 4.07s
+  ║
+  ║  Repro: python -m pytest tests/hermes_cli/test_kanban_specify_body_guard.py -q --basetemp=/var/tmp/bred
+  ╚╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+
+
+=== Summary: 1 files, 4 tests passed, 12 failed (100% complete) in 9.4s (1 workers) ===
+  Durations cached to test_durations.json (1 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   1
+  Total subprocess CPU-wall: 9.4s  (runner wall: 9.4s, parallelism: 1x)
+  P50: 9.36s  P90: 9.36s  P95: 9.36s  P99: 9.36s  Max: 9.36s
+  <1s: 0 files (0%)  <2s: 0 files (0%)
+  Top 10 slowest:
+      9.36s  tests/hermes_cli/test_kanban_specify_body_guard.py
+
+=== Failure output ===
+
+--- tests/hermes_cli/test_kanban_specify_body_guard.py ---
+FFFFFFFFFFFF....                                                         [100%]
+=================================== FAILURES ===================================
+___________ test_specify_refuses_a_change_under_a_preserved_heading ____________
+
+kanban_home = PosixPath('/var/tmp/bred/test_specify_refuses_a_change_0/.hermes')
+
+    def test_specify_refuses_a_change_under_a_preserved_heading(kanban_home):
+        # Same five headings, one extra sentence inside "## Baseline ..." — a marker
+        # count would pass this body; only the block hash notices.
+        tampered = FIVE_SECTIONS.replace(
+            "- samme timeout",
+            "- samme timeout\n- samme nettverk (lagt til av modellen)",
+        )
+        assert tampered.count("##") == FIVE_SECTIONS.count("##")
+    
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+    
+>       with kb.connect() as conn, pytest.raises(body_rev.BodyContentLoss) as excinfo:
+E       Failed: DID NOT RAISE BodyContentLoss
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:122: Failed
+_________________ test_specify_refusal_keeps_every_block_hash __________________
+
+kanban_home = PosixPath('/var/tmp/bred/test_specify_refusal_keeps_eve0/.hermes')
+
+    def test_specify_refusal_keeps_every_block_hash(kanban_home):
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+        before = body_rev.block_hashes(FIVE_SECTIONS)
+    
+>       with kb.connect() as conn, pytest.raises(body_rev.BodyContentLoss):
+E       Failed: DID NOT RAISE BodyContentLoss
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:145: Failed
+_________ test_specify_task_appends_the_spec_beside_the_original_body __________
+
+kanban_home = PosixPath('/var/tmp/bred/test_specify_task_appends_the_0/.hermes')
+
+    def test_specify_task_appends_the_spec_beside_the_original_body(kanban_home):
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+        before = body_rev.block_hashes(FIVE_SECTIONS)
+    
+        reply = jsonlib.dumps({"title": "Klassifiser CI-kjoeringene", "body": LLM_BODY})
+        patcher = _patch_aux_client(reply)
+        with patcher:
+            outcome = spec.specify_task(tid, author="specifier")
+    
+        assert outcome.ok is True
+>       assert outcome.appended is True
+               ^^^^^^^^^^^^^^^^
+E       AttributeError: 'SpecifyOutcome' object has no attribute 'appended'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:169: AttributeError
+_______________ test_specify_task_keeps_a_preserving_reply_as_is _______________
+
+kanban_home = PosixPath('/var/tmp/bred/test_specify_task_keeps_a_pres0/.hermes')
+
+    def test_specify_task_keeps_a_preserving_reply_as_is(kanban_home):
+        """A reply that already keeps every block is used verbatim — no duplicate."""
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+    
+        preserving = FIVE_SECTIONS + "\n\n## Nye krav\n- klassifiser hver check\n"
+        reply = jsonlib.dumps({"title": "CI", "body": preserving})
+        with _patch_aux_client(reply):
+            outcome = spec.specify_task(tid, author="specifier")
+    
+        assert outcome.ok is True
+>       assert outcome.appended is False
+               ^^^^^^^^^^^^^^^^
+E       AttributeError: 'SpecifyOutcome' object has no attribute 'appended'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:196: AttributeError
+_________________ test_specify_task_still_specifies_a_oneliner _________________
+
+kanban_home = PosixPath('/var/tmp/bred/test_specify_task_still_specif0/.hermes')
+
+    def test_specify_task_still_specifies_a_oneliner(kanban_home):
+        """A body with no structure is what specify is for — replacing it is fine."""
+        with kb.connect() as conn:
+            tid = kb.create_task(conn, title="rough idea", body="gjor noe", triage=True)
+        reply = jsonlib.dumps({"title": "Konkret", "body": LLM_BODY})
+        with _patch_aux_client(reply):
+            outcome = spec.specify_task(tid, author="specifier")
+        assert outcome.ok is True
+>       assert outcome.appended is False
+               ^^^^^^^^^^^^^^^^
+E       AttributeError: 'SpecifyOutcome' object has no attribute 'appended'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:211: AttributeError
+______ test_confirm_body_replace_allows_the_replacement_and_keeps_history ______
+
+kanban_home = PosixPath('/var/tmp/bred/test_confirm_body_replace_allo0/.hermes')
+
+    def test_confirm_body_replace_allows_the_replacement_and_keeps_history(kanban_home):
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+    
+        with kb.connect() as conn:
+>           ok = kb.specify_triage_task(
+                conn, tid, body=LLM_BODY, author="morten", confirm_body_replace=True
+            )
+E           TypeError: specify_triage_task() got an unexpected keyword argument 'confirm_body_replace'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:231: TypeError
+______________ test_cli_requires_the_replace_flag_to_lose_a_block ______________
+
+kanban_home = PosixPath('/var/tmp/bred/test_cli_requires_the_replace_0/.hermes')
+capsys = <_pytest.capture.CaptureFixture object at 0x750f269d3950>
+
+    def test_cli_requires_the_replace_flag_to_lose_a_block(kanban_home, capsys):
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+    
+        tampered = FIVE_SECTIONS.replace("- samme timeout", "- samme timeout\n- ekstra")
+        reply = jsonlib.dumps({"title": "CI", "body": tampered})
+    
+        # Without --replace-body: the spec is appended, nothing is lost.
+        with _patch_aux_client(reply):
+            rc = _run_cli("specify", tid, "--author", "morten")
+        assert rc == 0
+        with kb.connect() as conn:
+            task = kb.get_task(conn, tid)
+>       assert body_rev.block_hashes(task.body).get("## Baseline maa vaere sammenlignbar") == \
+            body_rev.block_hashes(FIVE_SECTIONS)["## Baseline maa vaere sammenlignbar"]
+E       AssertionError: assert '7afc75287dad...496dfa500ce2b' == '3a45675d1b84...c77a0bc5da7aa'
+E         
+E         - 3a45675d1b84c5cf8a0bbbdbc72ff4bb55733fc87ddc44b103bc77a0bc5da7aa
+E         + 7afc75287dad81116532ddd3a7c27bf5b19b925968097143f6d496dfa500ce2b
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:265: AssertionError
+----------------------------- Captured stdout call -----------------------------
+Specified t_257694d8 → todo — retitled: 'CI'
+_______________ test_cli_prints_the_diff_when_the_guard_refuses ________________
+
+kanban_home = PosixPath('/var/tmp/bred/test_cli_prints_the_diff_when_0/.hermes')
+capsys = <_pytest.capture.CaptureFixture object at 0x750f269ddc90>
+
+    def test_cli_prints_the_diff_when_the_guard_refuses(kanban_home, capsys):
+        """A refusal surfaces on stderr *with* the diff against the previous body."""
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+    
+        loss = body_rev.BodyContentLoss(body_rev.compare_bodies(FIVE_SECTIONS, LLM_BODY))
+    
+        reply = jsonlib.dumps({"title": "X", "body": LLM_BODY})
+        with _patch_aux_client(reply), patch(
+            "hermes_cli.kanban_db.specify_triage_task", side_effect=loss
+        ):
+>           rc = _run_cli("specify", tid, "--author", "morten")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:294: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/hermes_cli/test_kanban_specify_body_guard.py:102: in _run_cli
+    return kanban_cli.kanban_command(ns)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+hermes_cli/kanban.py:1093: in kanban_command
+    return int(handler(args) or 0)
+               ^^^^^^^^^^^^^
+hermes_cli/kanban.py:2910: in _cmd_specify
+    outcome = spec.specify_task(tid, author=author)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+hermes_cli/kanban_specify.py:236: in specify_task
+    ok = kb.specify_triage_task(
+/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/unittest/mock.py:1124: in __call__
+    return self._mock_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/unittest/mock.py:1128: in _mock_call
+    return self._execute_mock_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <MagicMock name='specify_triage_task' id='128707936244880'>
+args = (<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x750f26d0cb50>, 't_25a7425e')
+kwargs = {'title': 'X', 'body': '**Goal**\nKlassifiser CI-kjoeringen.\n\n**Approach**\n- Les loggen\n- Klassifiser\n\n**Acceptance criteria**\n- [ ] Alt er klassifisert\n', 'author': 'morten'}
+
+    def _execute_mock_call(self, /, *args, **kwargs):
+        # separate from _increment_mock_call so that awaited functions are
+        # executed separately from their call, also AsyncMock overrides this method
+    
+        effect = self.side_effect
+        if effect is not None:
+            if _is_exception(effect):
+>               raise effect
+E               hermes_cli.kanban_body_revision.BodyContentLoss: 6 block(s) removed: # CI-klassifisering PR #33, ## Baseline maa vaere sammenlignbar, ## Tre mulige utfall, ## Klassifisering per check, ## Arbeidsflate (arvet defekt), ## Styringsprinsipp
+
+/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/unittest/mock.py:1183: BodyContentLoss
+____________ test_every_body_version_is_stored_with_hash_and_actor _____________
+
+kanban_home = PosixPath('/var/tmp/bred/test_every_body_version_is_sto0/.hermes')
+
+    def test_every_body_version_is_stored_with_hash_and_actor(kanban_home):
+        with kb.connect() as conn:
+            tid = kb.create_task(
+                conn, title="t", body=FIVE_SECTIONS, triage=True, created_by="morten"
+            )
+>           kb.specify_triage_task(conn, tid, body=LLM_BODY, author="specifier",
+                                   confirm_body_replace=True)
+E           TypeError: specify_triage_task() got an unexpected keyword argument 'confirm_body_replace'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:315: TypeError
+__________ test_init_db_adds_the_revisions_table_to_an_existing_board __________
+
+kanban_home = PosixPath('/var/tmp/bred/test_init_db_adds_the_revision0/.hermes')
+
+    def test_init_db_adds_the_revisions_table_to_an_existing_board(kanban_home):
+        """Real boards predate this table — the upgrade must add it, not require a reset."""
+        with kb.connect() as conn:
+>           conn.execute("DROP TABLE task_body_revisions")
+E           sqlite3.OperationalError: no such table: task_body_revisions
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:337: OperationalError
+________ test_legacy_task_without_revision_rows_keeps_its_body_readable ________
+
+kanban_home = PosixPath('/var/tmp/bred/test_legacy_task_without_revis0/.hermes')
+
+    def test_legacy_task_without_revision_rows_keeps_its_body_readable(kanban_home):
+        """A task created before this feature has no revision row; specify must not lose that body."""
+        legacy_id = "t_legacy0001"
+        with kb.connect() as conn:
+            conn.execute(
+                "INSERT INTO tasks (id, title, body, status, created_at, workspace_kind) "
+                "VALUES (?, ?, ?, 'triage', ?, 'scratch')",
+                (legacy_id, "gammel sak", FIVE_SECTIONS, int(time.time())),
+            )
+            conn.commit()
+>           assert kb.list_body_revisions(conn, legacy_id) == []
+                   ^^^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: module 'hermes_cli.kanban_db' has no attribute 'list_body_revisions'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:365: AttributeError
+_____ test_revisions_refuse_update_and_refuse_delete_while_the_task_exists _____
+
+kanban_home = PosixPath('/var/tmp/bred/test_revisions_refuse_update_a0/.hermes')
+
+    def test_revisions_refuse_update_and_refuse_delete_while_the_task_exists(kanban_home):
+        with kb.connect() as conn:
+            tid = _triage_with_body(conn)
+    
+        with kb.connect() as conn:
+            with pytest.raises(sqlite3.DatabaseError):
+                conn.execute(
+                    "UPDATE task_body_revisions SET body = 'x' WHERE task_id = ?", (tid,)
+                )
+            conn.rollback()
+    
+        with kb.connect() as conn:
+            with pytest.raises(sqlite3.DatabaseError):
+                conn.execute(
+                    "DELETE FROM task_body_revisions WHERE task_id = ?", (tid,)
+                )
+            conn.rollback()
+    
+        # The deliberate hard delete of an ARCHIVED task still takes its history
+        # with it — the trigger only guards the task's lifetime.
+        with kb.connect() as conn:
+            kb.archive_task(conn, tid)
+            assert kb.delete_archived_task(conn, tid) is True
+        with kb.connect() as conn:
+>           assert kb.list_body_revisions(conn, tid) == []
+                   ^^^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: module 'hermes_cli.kanban_db' has no attribute 'list_body_revisions'
+
+tests/hermes_cli/test_kanban_specify_body_guard.py:403: AttributeError
+=========================== short test summary info ============================
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_refuses_a_change_under_a_preserved_heading
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_refusal_keeps_every_block_hash
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_task_appends_the_spec_beside_the_original_body
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_task_keeps_a_preserving_reply_as_is
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_specify_task_still_specifies_a_oneliner
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_confirm_body_replace_allows_the_replacement_and_keeps_history
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_cli_requires_the_replace_flag_to_lose_a_block
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_cli_prints_the_diff_when_the_guard_refuses
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_every_body_version_is_stored_with_hash_and_actor
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_init_db_adds_the_revisions_table_to_an_existing_board
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_legacy_task_without_revision_rows_keeps_its_body_readable
+FAILED tests/hermes_cli/test_kanban_specify_body_guard.py::test_revisions_refuse_update_and_refuse_delete_while_the_task_exists
+12 failed, 4 passed in 4.07s
+
+=== 1 file with test failures (12 tests failed) ===
+  tests/hermes_cli/test_kanban_specify_body_guard.py  (12 tests failed)

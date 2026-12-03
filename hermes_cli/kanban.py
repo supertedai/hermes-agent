@@ -884,6 +884,15 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
         action="store_true",
         help="Emit one JSON object per task on stdout",
     )
+    p_specify.add_argument(
+        "--replace-body",
+        dest="replace_body",
+        action="store_true",
+        help="Explicitly confirm REPLACING requirement blocks the owner wrote. "
+             "Without this flag a spec that would alter or drop an existing "
+             "section is appended below the original body instead, and the "
+             "previous version stays readable in task_body_revisions.",
+    )
 
     # --- decompose --- (triage → fan-out via auxiliary LLM + orchestrator)
     p_decompose = sub.add_parser(
@@ -2906,8 +2915,11 @@ def _cmd_specify(args: argparse.Namespace) -> int:
 
     ok_count = 0
     fail_count = 0
+    replace_body = bool(getattr(args, "replace_body", False))
     for tid in ids:
-        outcome = spec.specify_task(tid, author=author)
+        outcome = spec.specify_task(
+            tid, author=author, confirm_body_replace=replace_body
+        )
         if outcome.ok:
             ok_count += 1
         else:
@@ -2918,6 +2930,8 @@ def _cmd_specify(args: argparse.Namespace) -> int:
                 "ok": outcome.ok,
                 "reason": outcome.reason,
                 "new_title": outcome.new_title,
+                "appended": outcome.appended,
+                "diff": outcome.diff,
             }))
         elif outcome.ok:
             title_suffix = (
@@ -2925,12 +2939,19 @@ def _cmd_specify(args: argparse.Namespace) -> int:
                 if outcome.new_title
                 else ""
             )
-            print(f"Specified {outcome.task_id} → todo{title_suffix}")
+            appended_suffix = (
+                " (spec appended beside the original body)"
+                if outcome.appended
+                else ""
+            )
+            print(f"Specified {outcome.task_id} → todo{title_suffix}{appended_suffix}")
         else:
             print(
                 f"kanban: specify {outcome.task_id}: {outcome.reason}",
                 file=sys.stderr,
             )
+            if outcome.diff:
+                print(outcome.diff, file=sys.stderr)
     if not all_flag:
         return 0 if ok_count == 1 else 1
     # --all: succeed if at least one promotion landed; exit 1 only when
