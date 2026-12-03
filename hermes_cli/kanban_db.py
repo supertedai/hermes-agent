@@ -1374,6 +1374,36 @@ WHEN EXISTS (SELECT 1 FROM tasks WHERE id = OLD.task_id)
 BEGIN
     SELECT RAISE(ABORT, 'task_body_revisions is append-only while the task exists');
 END;
+
+-- ``INSERT OR REPLACE`` is the hole the two triggers above do not cover, and it
+-- was measured on 2026-12-03: REPLACE is a DELETE followed by an INSERT, and
+-- SQLite fires DELETE triggers for the implicit delete *only* when
+-- ``PRAGMA recursive_triggers`` is ON — which defaults to OFF and is a
+-- per-connection pragma, so no schema change can rely on it. Measured with the
+-- schema above and default pragmas:
+--
+--     UPDATE sha256/blocks                        -> refused (append-only)
+--     INSERT OR REPLACE (task_id, seq)            -> ALLOWED, row replaced
+--     INSERT OR REPLACE (id)                      -> ALLOWED, row replaced
+--     either REPLACE, recursive_triggers=ON       -> refused
+--
+-- That is the reference moving in place: the old body/sha256/blocks row is
+-- gone and the new one carries a hash of the new content, so the change reads
+-- as intact. A BEFORE INSERT guard is connection-independent: a legitimate
+-- append never collides with an existing ``id`` or ``(task_id, seq)``, while
+-- every REPLACE must collide with one of them (either it names the row it
+-- replaces, or it is keyed by the UNIQUE pair). Refusing the collision turns
+-- "append-only" from a convention into a property of the table.
+CREATE TRIGGER IF NOT EXISTS task_body_revisions_no_replace
+BEFORE INSERT ON task_body_revisions
+WHEN EXISTS (
+    SELECT 1 FROM task_body_revisions
+     WHERE id = NEW.id
+        OR (task_id = NEW.task_id AND seq = NEW.seq)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'task_body_revisions is append-only (id or seq already taken)');
+END;
 """
 
 
@@ -5964,12 +5994,6 @@ class BodyRevision:
         )
 
 
-def _has_body_revisions(conn: sqlite3.Connection, task_id: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM task_body_revisions WHERE task_id = ? LIMIT 1", (task_id,)
-    ).fetchone() is not None
-
-
 def _insert_body_revision(
     conn: sqlite3.Connection,
     task_id: str,
@@ -6009,6 +6033,18 @@ def _insert_body_revision(
     return seq
 
 
+def _latest_body_revision(
+    conn: sqlite3.Connection, task_id: str
+) -> Optional[BodyRevision]:
+    """The newest stored version of ``task_id``'s body, or ``None``."""
+    row = conn.execute(
+        "SELECT id, task_id, seq, body, sha256, blocks, actor, reason, created_at "
+        "FROM task_body_revisions WHERE task_id = ? ORDER BY seq DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return BodyRevision.from_row(row) if row is not None else None
+
+
 def record_body_revision(
     conn: sqlite3.Connection,
     task_id: str,
@@ -6016,10 +6052,133 @@ def record_body_revision(
     *,
     actor: Optional[str] = None,
     reason: str = "edited",
+    confirm_body_replace: bool = False,
 ) -> int:
-    """Append a body version in its own transaction; returns its ``seq``."""
+    """Set the task's body and append that version; returns its ``seq``.
+
+    This is the supported way to change a body outside the triage→todo
+    transition, so it carries the *same* guard as that transition. It used to
+    append a history row without touching ``tasks.body``, which let the stored
+    reference and the live body drift apart through a supported call — a body
+    could be appended that was never the task's body (measured 2026-12-03, this
+    card's point 4). Writing both in one transaction removes that degree of
+    freedom: after it returns, ``tasks.body`` *is* the newest revision.
+
+    Idempotent: a call with the body already stored writes nothing and returns
+    the existing seq. A body that would alter or drop a named requirement block
+    raises :class:`~hermes_cli.kanban_body_revision.BodyContentLoss` unless
+    ``confirm_body_replace=True``; nothing is written in that case.
+    """
     with write_txn(conn):
+        row = conn.execute(
+            "SELECT body FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(task_id)
+        old_body = row["body"] or ""
+        latest = _latest_body_revision(conn, task_id)
+        if latest is not None and (latest.body or "") == (body or ""):
+            return latest.seq
+        diff = body_rev.compare_bodies(old_body, body or "")
+        if diff.loses_content and not confirm_body_replace:
+            raise body_rev.BodyContentLoss(diff)
+        if latest is None and old_body != (body or ""):
+            # Pre-feature task: its current body has no revision row, and it
+            # must not be the one version that disappears.
+            _insert_body_revision(
+                conn, task_id, old_body, actor=actor, reason="preserved_pre_change",
+            )
+        conn.execute(
+            "UPDATE tasks SET body = ? WHERE id = ?", (body, task_id)
+        )
         return _insert_body_revision(conn, task_id, body, actor=actor, reason=reason)
+
+
+@dataclass(frozen=True)
+class BodyRevisionAudit:
+    """Result of re-checking a task's stored body history against itself.
+
+    A hash binds a row to the body stored *in that row*; it cannot bind a row
+    to the body that was really written, because SQLite has no sha256 function
+    for a trigger to compute. What the schema can do is refuse every in-place
+    change (UPDATE, DELETE-while-live, and INSERT OR REPLACE — see SCHEMA_SQL);
+    what is left is a forged plain INSERT, which this audit makes *visible*
+    rather than preventable. Reported, never raised: an auditor must be able to
+    inspect a damaged history, not be blocked by it.
+    """
+
+    task_id: str
+    revisions: int
+    seq_gaps: tuple[int, ...]
+    hash_mismatches: tuple[int, ...]
+    block_mismatches: tuple[int, ...]
+    live_body_matches_latest: bool
+    problems: tuple[str, ...]
+
+    @property
+    def intact(self) -> bool:
+        return not self.problems
+
+
+def audit_body_revisions(
+    conn: sqlite3.Connection, task_id: str
+) -> BodyRevisionAudit:
+    """Recompute every stored hash and compare the live body to the newest row.
+
+    ``hash_mismatches`` / ``block_mismatches`` are the seq numbers whose stored
+    reference does not match the body in the same row — the signature of a row
+    inserted around the kernel. ``live_body_matches_latest`` is False when
+    ``tasks.body`` has been changed without a revision; that is a divergence,
+    not automatically an attack (a pre-feature task starts there), which is why
+    it is reported as its own flag instead of folded into the mismatches.
+    """
+    revisions = list_body_revisions(conn, task_id)
+    row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    live_body = (row["body"] or "") if row is not None else ""
+
+    problems: list[str] = []
+    actual = [r.seq for r in revisions]
+    expected = list(range(1, len(revisions) + 1))
+    seq_gaps: tuple[int, ...] = tuple()
+    if actual != expected:
+        missing = sorted(set(expected) - set(actual))
+        seq_gaps = tuple(missing)
+        problems.append(
+            f"seq not contiguous: stored {actual!r}, expected 1..{len(revisions)}"
+        )
+
+    hash_mismatches = tuple(
+        r.seq for r in revisions if r.sha256 != body_rev.body_sha256(r.body)
+    )
+    if hash_mismatches:
+        problems.append(f"sha256 does not match its own body at seq {list(hash_mismatches)!r}")
+
+    block_mismatches = tuple(
+        r.seq for r in revisions if r.blocks != body_rev.block_hashes(r.body)
+    )
+    if block_mismatches:
+        problems.append(
+            f"block hashes do not match its own body at seq {list(block_mismatches)!r}"
+        )
+
+    live_matches = bool(revisions) and (
+        body_rev.normalize_text(live_body)
+        == body_rev.normalize_text(revisions[-1].body)
+    )
+    if revisions and not live_matches:
+        problems.append(
+            f"live body differs from the newest revision (seq {revisions[-1].seq})"
+        )
+
+    return BodyRevisionAudit(
+        task_id=task_id,
+        revisions=len(revisions),
+        seq_gaps=seq_gaps,
+        hash_mismatches=hash_mismatches,
+        block_mismatches=block_mismatches,
+        live_body_matches_latest=live_matches,
+        problems=tuple(problems),
+    )
 
 
 def list_body_revisions(conn: sqlite3.Connection, task_id: str) -> list[BodyRevision]:
@@ -6056,14 +6215,25 @@ def _record_body_change(
 ) -> None:
     """Keep the pre-change body readable, then append the new version.
 
-    The bootstrap branch is what makes the fix true for tasks created before
-    this feature existed: their current body has no revision row yet, and it
-    must not be the one version that is lost.
+    The pre-change body is appended whenever it is **not already the newest
+    stored version** — not only when the table is empty. The bootstrap branch
+    alone was a hole: if the live body had ever diverged from the newest
+    revision (a pre-feature task, an import, or any future write path that
+    forgets to record), the *diverged* version was silently dropped by the
+    next transition and the trail read as if it had never existed. Snapshotting
+    on divergence makes every version the transition can see part of the
+    history, which is what "the old body is always readable back" claims.
     """
-    if not _has_body_revisions(conn, task_id):
+    latest = _latest_body_revision(conn, task_id)
+    if latest is None:
         _insert_body_revision(
             conn, task_id, old_body, actor=actor,
             reason="preserved_pre_change", created_at=created_at,
+        )
+    elif (latest.body or "") != (old_body or ""):
+        _insert_body_revision(
+            conn, task_id, old_body, actor=actor,
+            reason="preserved_diverged", created_at=created_at,
         )
     _insert_body_revision(
         conn, task_id, new_body, actor=actor, reason=reason, created_at=created_at,
@@ -6116,7 +6286,14 @@ def specify_triage_task(
         if existing is None:
             return False
         old_body = existing["body"] or ""
-        body_changes = body is not None and (body or "") != old_body
+        # Idempotency is by *content*, not bytes: a proposed body whose
+        # normalised sha256 equals the stored one is not a change, so a
+        # repeated ``specify`` (or a reply differing only in trailing
+        # whitespace) cannot mint a revision. Measured 2026-12-03: three
+        # consecutive calls must leave the revision count unchanged.
+        body_changes = body is not None and (
+            body_rev.body_sha256(body or "") != body_rev.body_sha256(old_body)
+        )
         diff = None
         if body_changes:
             diff = body_rev.compare_bodies(old_body, body or "")

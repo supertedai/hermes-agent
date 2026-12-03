@@ -238,6 +238,12 @@ def append_beside(
     block: the owner's text keeps its exact bytes (and therefore its block
     hashes), and the machine's proposal arrives beside it where a human can
     diff the two.
+
+    Idempotent: when that exact spec already sits below that heading, the
+    original is returned unchanged. Re-specifying a task therefore cannot grow
+    a second copy of the same proposal — ``specify`` called twice on the same
+    reply must not produce a second revision (measured 2026-12-03, this card's
+    point 1).
     """
     spec_text = (spec or "").strip()
     if not spec_text:
@@ -246,6 +252,8 @@ def append_beside(
     base = (original or "").rstrip()
     if not base:
         return f"{header}\n\n{spec_text}"
+    if f"{header}\n\n{spec_text}" in base or f"{heading}\n\n{spec_text}" in base:
+        return original or ""
     return f"{base}\n\n{header}\n\n{spec_text}"
 
 
@@ -282,7 +290,12 @@ def compose_spec_beside(
     if confirm_replace or not is_substantive(original):
         return spec, False
     if compare_bodies(original, spec).loses_content:
-        return append_beside(original, spec, stamp=stamp), True
+        composed = append_beside(original, spec, stamp=stamp)
+        if composed == (original or ""):
+            # That proposal already sits beside the body: nothing to add, and
+            # reporting ``appended`` would claim a write that did not happen.
+            return original, False
+        return composed, True
     return spec, False
 
 

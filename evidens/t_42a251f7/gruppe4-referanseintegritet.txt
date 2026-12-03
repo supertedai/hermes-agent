@@ -1,0 +1,19 @@
+$ /home/morten/.hermes/hermes-agent/venv/bin/python -m pytest tests/hermes_cli/test_kanban_body_ref_integrity.py -k 'reference_ or audit_' -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.15, pytest-9.1.1, pluggy-1.6.0 -- /home/morten/.hermes/hermes-agent/venv/bin/python
+rootdir: /opt/worktrees/pr34-hardening
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 17 items / 8 deselected / 9 selected
+
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_update_of_stored_hash_and_blocks_is_refused PASSED [ 11%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_insert_or_replace_cannot_move_a_stored_reference PASSED [ 22%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_confirm_body_replace_keeps_the_old_reference_as_its_own_revision PASSED [ 33%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_record_body_revision_cannot_diverge_live_body_from_history PASSED [ 44%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_record_body_revision_cannot_bypass_the_guard PASSED [ 55%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_diverged_live_body_is_snapshotted_by_the_next_transition PASSED [ 66%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_audit_reports_an_intact_history_after_a_confirmed_replace PASSED [ 77%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_audit_flags_a_live_body_that_differs_from_the_newest_revision PASSED [ 88%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_reference_forged_plain_insert_is_visible_to_the_audit PASSED [100%]
+
+======================= 9 passed, 8 deselected in 3.27s ========================

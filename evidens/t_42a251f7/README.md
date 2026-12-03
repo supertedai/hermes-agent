@@ -59,6 +59,16 @@ Tre lag, i den rekkefølgen de fanger feilen:
 | `cli-for-fiks.txt` | ekte `./hermes kanban specify` mot ufikset kode: 0 av 3 seksjoner igjen. |
 | `cli-etter-fiks.txt` | samme kommando på denne grenen: 3 av 3 bevart, spec lagt ved siden av. |
 | `for-fiks-test.txt` | den nye testfila kjørt mot ufikset kode (med bare hjelpemodulen til stede): **12 av 17 feiler**, bl.a. `Failed: DID NOT RAISE BodyContentLoss`. |
+| `repro_referanseflytting.py` | selvstendig probe (stdlib): kan en lagret `(sha256, blocks)`-referanse flyttes in place? Seksjon A–G mot skjemaet slik det sto, seksjon H mot den ekte DDL-en lest ut av `kanban_db.py`. |
+| `referanse-probe.txt` | proben kjørt: `UPDATE` avvist, `INSERT OR REPLACE` **tillatt** før fiksen (B, C), avvist etter (E, F), og mot ekte DDL (H1–H4). |
+| `skriveveier.txt` | hver skrivevei til `task_body_revisions` og til `tasks.body`, med `fil:linje`, og ja/nei-svaret på referansespørsmålet. |
+| `gruppe1-gjentatt-specify.txt` | gruppe 1, 3 tester, grønn. |
+| `gruppe2-samtidige-revisjoner.txt` | gruppe 2, 2 tester, grønn (ekte barrièr, to tilkoblinger). |
+| `gruppe3-delvis-blokk.txt` | gruppe 3, 3 tester, grønn (kortere/lengre/omformulert). |
+| `gruppe4-referanseintegritet.txt` | gruppe 4, 9 tester, grønn. |
+| `regresjon-99cacb079e.txt` | de 17 testene mot `99cacb079e`: 9 passed / 8 failed, klassifisert per test (egenskapsfeil vs. nytt API vs. pinnet). |
+| `ci-rapport.txt` | hele kanban-suiten på begge tre, test-id-nivå: 0 nye regresjoner, 4 eksisterende gjelds-id-er + 1 flaky (identisk på begge). |
+
 
 Testfila ligger i `tests/hermes_cli/test_kanban_specify_body_guard.py` (20 tester,
 etter runde 2 — se under).
@@ -131,3 +141,74 @@ Tre regresjonstester i `test_kanban_specify_body_guard.py`:
 
 Målt med flåtens release-venv (`~/.hermes/hermes-agent/venv/bin/python`):
 `test_kanban_specify_body_guard.py` → **20 passed** (7,0 s).
+
+## Runde 3 — fire kontrollpunkter (eier 2026-12-03)
+
+Fire nye testgrupper i `tests/hermes_cli/test_kanban_body_ref_integrity.py`
+(17 tester). Navnene sier hvilken egenskap de beviser.
+
+| # | gruppe | tester | resultat |
+|---|---|---|---|
+| 1 | `test_repeated_specify_*` | 3 | grønn — 3 kall gir 1 revisjon, identiske blokk-hasher |
+| 2 | `test_concurrent_revision_*` | 2 | grønn — ekte barrièr mellom `MAX(seq)` og `INSERT`, to tilkoblinger |
+| 3 | `test_partial_block_*` | 3 | grønn — kortere / lengre / omformulert, navngir blokken |
+| 4 | `test_reference_*`, `test_audit_*` | 9 | grønn — se svaret under |
+
+### Svaret på hovedpunktet: kan referansen selv flyttes?
+
+**Ja, det kunne den — og det var en ekte omgåelse.** Målt i
+`referanse-probe.txt`:
+
+```
+A  UPDATE sha256/blocks                    REFUSED
+B  INSERT OR REPLACE (task_id, seq)        ALLOWED   ← raden erstattet in place
+C  INSERT OR REPLACE (id)                  ALLOWED   ← samme
+D  B med recursive_triggers=ON             REFUSED
+```
+
+`INSERT OR REPLACE` er DELETE + INSERT, og SQLite fyrer DELETE-triggere for den
+implisitte slettingen bare når `PRAGMA recursive_triggers=ON` — som er default
+OFF og er en per-tilkobling-innstilling. Den gamle bodyen, hash-en og
+blokk-referansen ble altså borte, og den nye hash-en stemte med det nye
+innholdet: endringen så intakt ut etterpå. `UPDATE` og `DELETE` var vernet;
+denne formen var det ikke.
+
+Tettet med `task_body_revisions_no_replace` (kanban_db.py:1397): en
+BEFORE INSERT-vakt som avviser enhver innsetting som kolliderer med en
+eksisterende `id` eller `(task_id, seq)`. En legitim append kolliderer aldri;
+enhver REPLACE må kollidere med én av dem. Målt mot den ekte DDL-en
+(probe H1/H2) og i `test_reference_insert_or_replace_cannot_move_a_stored_reference`
+— som feiler på `99cacb079e` med `DID NOT RAISE DatabaseError`.
+
+Resten av svaret, per skrivevei (`skriveveier.txt` har `fil:linje` for alle):
+
+* `confirm_body_replace=True` er **ikke** en nøkkel til å gjøre noe usynlig:
+  ny body og ny hash skrives i samme transaksjon, men den gamle raden står
+  igjen med egen id, body og hash (test: `..._confirm_body_replace_keeps_the_
+  old_reference_as_its_own_revision`).
+* `record_body_revision()` var en divergens-vei: den skrev historikk uten å
+  skrive `tasks.body`, så referansen kunne peke på en versjon som aldri var
+  kortets body. Nå skriver den begge i samme transaksjon og har samme vern
+  (`BodyContentLoss`) som overgangen.
+* `_record_body_change()` bootstrappet bare når historikken var **tom**. En
+  divergert body ble derfor droppet av neste overgang (`[1,2]` i stedet for
+  `[1,2,3]`). Nå tas snapshot ved avvik, med `reason="preserved_diverged"`.
+* Det som **ikke** kan forhindres: en rå `INSERT` av en ny rad med en
+  `sha256` som ikke stemmer med bodyen i samme rad. SQLite har ingen
+  sha256-funksjon, så en trigger kan ikke avvise den. Den er gjort synlig med
+  `audit_body_revisions()` (kanban_db.py:6123), som regner hver rad på nytt.
+  Samme grense gjelder den som kan `DROP TRIGGER`: ingen mekanisme i samme
+  database beskytter mot den som eier fila.
+
+### Kjøringer
+
+```
+denne grenen : 37 filer, 193 passerte, 4 feilet   (4 feil = eksisterende gjeld)
+99cacb079e   : 36 filer, 176 passerte, 4 feilet   (samme 4 test-id-er)
+nye regresjoner på test-id-nivå: ingen
+nye testfila mot 99cacb079e: 9 passed, 8 failed (5 egenskapsfeil + 3 nytt API)
+```
+
+Se `ci-rapport.txt` (test-id-nivå) og `regresjon-99cacb079e.txt` (hvilke av de
+17 som feiler på basen, og med hvilken feil).
+
