@@ -1,0 +1,36 @@
+# Kanban-suite: pre-fix (origin/main 056547bd98) vs post-fix (denne grenen)
+
+Samme utvalg: tests/hermes_cli/test_kanban_*.py tests/plugins/test_kanban_*.py, samme miljø, samme pytest.
+
+## Pre-fix (base-worktree @ 056547bd98, uten de nye testmodulene)
+22 failed, 190 passed in 81.82s (0:01:21)
+
+## Post-fix (denne grenen, med de nye testmodulene)
+22 failed, 222 passed in 105.26s (0:01:45)
+
+## Feil kun i post-fix (skal vaere tom)
+(slutt)
+
+## De 22 forhaandseksisterende feilene (identiske i begge traer)
+FAILED tests/hermes_cli/test_kanban_boards.py::TestPathResolution::test_default_board_legacy_path
+FAILED tests/hermes_cli/test_kanban_boards.py::TestPathResolution::test_named_board_under_boards_dir
+FAILED tests/hermes_cli/test_kanban_boards.py::TestCurrentBoard::test_stale_file_pointer_falls_back_to_default
+FAILED tests/hermes_cli/test_kanban_boards.py::TestCurrentBoard::test_kanban_db_path_reads_current
+FAILED tests/hermes_cli/test_kanban_boards.py::TestConnectionIsolation::test_tasks_do_not_leak_across_boards
+FAILED tests/hermes_cli/test_kanban_boards.py::TestConnectionIsolation::test_connect_without_args_uses_current
+FAILED tests/hermes_cli/test_kanban_boards.py::TestConnectionIsolation::test_connect_env_var_overrides_current
+FAILED tests/hermes_cli/test_kanban_boards.py::TestWorkerSpawnEnv::test_default_spawn_sets_env_vars
+FAILED tests/hermes_cli/test_kanban_boards.py::TestCLI::test_boards_list_default_only
+FAILED tests/hermes_cli/test_kanban_boards.py::TestCLI::test_per_board_task_isolation_via_cli
+FAILED tests/hermes_cli/test_kanban_db.py::test_rate_limit_exit_requeues_without_counting_failure
+FAILED tests/hermes_cli/test_kanban_db.py::test_connect_works_when_wal_is_silently_refused
+FAILED tests/hermes_cli/test_kanban_decompose.py::test_decompose_with_fanout_creates_children
+FAILED tests/hermes_cli/test_kanban_decompose.py::test_decompose_fanout_false_invalid_llm_assignee_uses_default
+FAILED tests/hermes_cli/test_kanban_default_assignee.py::test_unassigned_task_auto_assigned_with_default_assignee
+FAILED tests/hermes_cli/test_kanban_lifecycle_hooks.py::test_claim_fires_hook
+FAILED tests/hermes_cli/test_kanban_per_profile_cap.py::test_cap_2_balances_two_profiles
+FAILED tests/hermes_cli/test_kanban_per_profile_cap.py::test_capped_tasks_dispatched_on_subsequent_tick
+FAILED tests/hermes_cli/test_kanban_worker_spawn_toolsets.py::test_default_spawn_pins_assignee_profile_cli_toolsets
+FAILED tests/hermes_cli/test_kanban_write_guard.py::test_connect_succeeds_under_test_home
+FAILED tests/hermes_cli/test_kanban_write_guard.py::test_connect_raises_when_kanban_home_is_real_root
+FAILED tests/hermes_cli/test_kanban_write_guard.py::test_connect_raises_for_explicit_db_path_under_real_root

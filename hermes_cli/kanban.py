@@ -550,9 +550,29 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     p_link = sub.add_parser("link", help="Add a parent->child dependency")
     p_link.add_argument("parent_id")
     p_link.add_argument("child_id")
-    p_unlink = sub.add_parser("unlink", help="Remove a parent->child dependency")
+    p_unlink = sub.add_parser(
+        "unlink",
+        help="Remove a parent->child dependency (audited: reason required)",
+    )
     p_unlink.add_argument("parent_id")
     p_unlink.add_argument("child_id")
+    p_unlink.add_argument(
+        "--reason", default=None,
+        help="Why this edge is being removed (required; recorded on the event)",
+    )
+    p_unlink.add_argument(
+        "--actor", default=None,
+        help="Actor label recorded on the event (default: profile/session)",
+    )
+    p_unlink.add_argument(
+        "--force", action="store_true",
+        help="Allow removing an edge whose parent is not done/archived "
+             "(drops a live dependency gate; still requires --reason)",
+    )
+    p_unlink.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Emit the outcome as JSON (same shape on every surface)",
+    )
 
     # --- claim ---
     p_claim = sub.add_parser(
@@ -2001,12 +2021,60 @@ def _cmd_link(args: argparse.Namespace) -> int:
 
 
 def _cmd_unlink(args: argparse.Namespace) -> int:
-    with kb.connect_closing() as conn:
-        ok = kb.unlink_tasks(conn, args.parent_id, args.child_id)
+    """Remove a dependency edge under the audited contract (t_35246ebb).
+
+    Refusals return exit code 2 and carry the same machine-readable ``code``
+    the dashboard HTTP API returns (``reason_required`` /
+    ``force_required``), so a caller can't get a different answer depending
+    on which surface it used.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    try:
+        with kb.connect_closing() as conn:
+            ok = kb.unlink_tasks(
+                conn,
+                args.parent_id,
+                args.child_id,
+                reason=getattr(args, "reason", None),
+                actor=getattr(args, "actor", None),
+                force=bool(getattr(args, "force", False)),
+            )
+    except kb.DependencyError as exc:
+        if as_json:
+            # Same key set as the dashboard HTTP body (ok/code/message) so one
+            # client can consume either surface (t_35246ebb C4).
+            print(json.dumps(
+                {"ok": False, "code": exc.code, "message": str(exc)},
+                ensure_ascii=False,
+            ))
+        else:
+            print(f"unlink rejected [{exc.code}]: {exc}", file=sys.stderr)
+        return 2
     if not ok:
-        print(f"No such link: {args.parent_id} -> {args.child_id}", file=sys.stderr)
+        message = f"No such link: {args.parent_id} -> {args.child_id}"
+        if as_json:
+            print(json.dumps(
+                {"ok": False, "code": "no_such_link", "message": message},
+                ensure_ascii=False,
+            ))
+        else:
+            print(message, file=sys.stderr)
         return 1
-    print(f"Unlinked {args.parent_id} -> {args.child_id}")
+    if as_json:
+        print(json.dumps(
+            {
+                "ok": True,
+                "code": "unlinked",
+                "parent": args.parent_id,
+                "child": args.child_id,
+                "actor": kb.resolve_actor(getattr(args, "actor", None)),
+                "reason": (getattr(args, "reason", None) or "").strip(),
+                "force": bool(getattr(args, "force", False)),
+            },
+            ensure_ascii=False,
+        ))
+    else:
+        print(f"Unlinked {args.parent_id} -> {args.child_id}")
     return 0
 
 
