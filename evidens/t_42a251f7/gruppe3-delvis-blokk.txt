@@ -1,0 +1,13 @@
+$ /home/morten/.hermes/hermes-agent/venv/bin/python -m pytest tests/hermes_cli/test_kanban_body_ref_integrity.py -k partial_block -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.15, pytest-9.1.1, pluggy-1.6.0 -- /home/morten/.hermes/hermes-agent/venv/bin/python
+rootdir: /opt/worktrees/pr34-hardening
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 17 items / 14 deselected / 3 selected
+
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_partial_block_edit_is_detected_per_block_and_named[shorter] PASSED [ 33%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_partial_block_edit_is_detected_per_block_and_named[longer] PASSED [ 66%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_partial_block_edit_is_detected_per_block_and_named[reworded_same_meaning] PASSED [100%]
+
+======================= 3 passed, 14 deselected in 1.20s =======================

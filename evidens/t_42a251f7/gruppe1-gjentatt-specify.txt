@@ -1,0 +1,13 @@
+$ /home/morten/.hermes/hermes-agent/venv/bin/python -m pytest tests/hermes_cli/test_kanban_body_ref_integrity.py -k repeated_specify -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.15, pytest-9.1.1, pluggy-1.6.0 -- /home/morten/.hermes/hermes-agent/venv/bin/python
+rootdir: /opt/worktrees/pr34-hardening
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 17 items / 14 deselected / 3 selected
+
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_repeated_specify_three_times_mints_exactly_one_revision PASSED [ 33%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_repeated_specify_after_retriage_writes_no_revision_and_no_second_copy PASSED [ 66%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_repeated_specify_with_the_identical_body_is_a_kernel_noop PASSED [100%]
+
+======================= 3 passed, 14 deselected in 1.56s =======================

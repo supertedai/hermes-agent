@@ -89,6 +89,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
+from hermes_cli import kanban_body_revision as body_rev
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from toolsets import get_toolset_names
 
@@ -1324,6 +1325,28 @@ CREATE TABLE IF NOT EXISTS kanban_notify_subs (
     PRIMARY KEY (task_id, platform, chat_id, thread_id)
 );
 
+-- Append-only history of every task body version. The ``specify`` transition
+-- used to replace a body with an LLM rewrite, dropping requirements the owner
+-- had written (measured 2026-12-03: 5 587 -> 2 775 chars, 5/5 named sections
+-- gone; a second measurement lost 1 475 of 3 876 chars). A status change must
+-- never destroy the content it hands over, so every version is stored here
+-- with the sha256 of the whole body plus one sha256 per named requirement
+-- block. Nothing updates these rows (the trigger refuses), and nothing deletes
+-- them while the task still exists — hard-deleting an archived task removes
+-- the task row first, so history only goes with that deliberate delete.
+CREATE TABLE IF NOT EXISTS task_body_revisions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    body       TEXT NOT NULL,
+    sha256     TEXT NOT NULL,
+    blocks     TEXT NOT NULL DEFAULT '{}',
+    actor      TEXT,
+    reason     TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (task_id, seq)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks(assignee, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status          ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_links_child           ON task_links(child_id);
@@ -1334,6 +1357,53 @@ CREATE INDEX IF NOT EXISTS idx_runs_task             ON task_runs(task_id, start
 CREATE INDEX IF NOT EXISTS idx_runs_status           ON task_runs(status);
 CREATE INDEX IF NOT EXISTS idx_attachments_task      ON task_attachments(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notify_task           ON kanban_notify_subs(task_id);
+CREATE INDEX IF NOT EXISTS idx_body_revisions_task   ON task_body_revisions(task_id, seq);
+
+-- Append-only enforcement. An UPDATE has no legitimate caller at all; a DELETE
+-- is only legitimate when the task row is already gone (the deliberate hard
+-- delete of an archived task), which is exactly the WHEN condition below.
+CREATE TRIGGER IF NOT EXISTS task_body_revisions_no_update
+BEFORE UPDATE ON task_body_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'task_body_revisions is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS task_body_revisions_no_delete
+BEFORE DELETE ON task_body_revisions
+WHEN EXISTS (SELECT 1 FROM tasks WHERE id = OLD.task_id)
+BEGIN
+    SELECT RAISE(ABORT, 'task_body_revisions is append-only while the task exists');
+END;
+
+-- ``INSERT OR REPLACE`` is the hole the two triggers above do not cover, and it
+-- was measured on 2026-12-03: REPLACE is a DELETE followed by an INSERT, and
+-- SQLite fires DELETE triggers for the implicit delete *only* when
+-- ``PRAGMA recursive_triggers`` is ON — which defaults to OFF and is a
+-- per-connection pragma, so no schema change can rely on it. Measured with the
+-- schema above and default pragmas:
+--
+--     UPDATE sha256/blocks                        -> refused (append-only)
+--     INSERT OR REPLACE (task_id, seq)            -> ALLOWED, row replaced
+--     INSERT OR REPLACE (id)                      -> ALLOWED, row replaced
+--     either REPLACE, recursive_triggers=ON       -> refused
+--
+-- That is the reference moving in place: the old body/sha256/blocks row is
+-- gone and the new one carries a hash of the new content, so the change reads
+-- as intact. A BEFORE INSERT guard is connection-independent: a legitimate
+-- append never collides with an existing ``id`` or ``(task_id, seq)``, while
+-- every REPLACE must collide with one of them (either it names the row it
+-- replaces, or it is keyed by the UNIQUE pair). Refusing the collision turns
+-- "append-only" from a convention into a property of the table.
+CREATE TRIGGER IF NOT EXISTS task_body_revisions_no_replace
+BEFORE INSERT ON task_body_revisions
+WHEN EXISTS (
+    SELECT 1 FROM task_body_revisions
+     WHERE id = NEW.id
+        OR (task_id = NEW.task_id AND seq = NEW.seq)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'task_body_revisions is append-only (id or seq already taken)');
+END;
 """
 
 
@@ -3215,6 +3285,13 @@ def create_task(
                     },
                 )
                 _inherit_notify_subs(conn, task_id, parents, created_at=now)
+                if body:
+                    # Version 1 of the body. `specify` appends later versions;
+                    # nothing ever overwrites this row (see SCHEMA_SQL triggers).
+                    _insert_body_revision(
+                        conn, task_id, body, actor=created_by,
+                        reason="created", created_at=now,
+                    )
             return task_id
         except sqlite3.IntegrityError:
             if attempt == 1:
@@ -5870,6 +5947,301 @@ def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
         return True
 
 
+# ---------------------------------------------------------------------------
+# Body revisions — every version of a task body, append-only
+# ---------------------------------------------------------------------------
+#
+# A status transition used to be able to change the very content it handed
+# over: `specify` replaced a task body with an LLM rewrite, and the owner's
+# named requirement sections vanished with no diff (measured 2026-12-03, twice).
+# Every body version is therefore stored here with its whole-body sha256 and
+# one sha256 per requirement block, plus actor, reason and timestamp. The
+# table's triggers refuse UPDATE outright and refuse DELETE while the task
+# still exists (see SCHEMA_SQL).
+
+
+@dataclass
+class BodyRevision:
+    """One stored body version of a task."""
+
+    id: int
+    task_id: str
+    seq: int
+    body: str
+    sha256: str
+    blocks: dict
+    actor: Optional[str]
+    reason: str
+    created_at: int
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "BodyRevision":
+        raw_blocks = row["blocks"]
+        try:
+            blocks = json.loads(raw_blocks) if raw_blocks else {}
+        except (TypeError, ValueError):
+            blocks = {}
+        return cls(
+            id=int(row["id"]),
+            task_id=row["task_id"],
+            seq=int(row["seq"]),
+            body=row["body"] or "",
+            sha256=row["sha256"] or "",
+            blocks=blocks if isinstance(blocks, dict) else {},
+            actor=row["actor"],
+            reason=row["reason"] or "",
+            created_at=int(row["created_at"] or 0),
+        )
+
+
+def _insert_body_revision(
+    conn: sqlite3.Connection,
+    task_id: str,
+    body: Optional[str],
+    *,
+    actor: Optional[str] = None,
+    reason: str = "edited",
+    created_at: Optional[int] = None,
+) -> int:
+    """Append one body version. Caller already holds a write txn.
+
+    ``seq`` is per task and monotonic; the UNIQUE(task_id, seq) constraint plus
+    the UPDATE trigger is what makes "the old body is always readable back"
+    true rather than a convention.
+    """
+    text = body or ""
+    seat = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) AS last FROM task_body_revisions WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    seq = int(seat["last"] if seat is not None else 0) + 1
+    conn.execute(
+        "INSERT INTO task_body_revisions "
+        "(task_id, seq, body, sha256, blocks, actor, reason, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            task_id,
+            seq,
+            text,
+            body_rev.body_sha256(text),
+            json.dumps(body_rev.block_hashes(text), sort_keys=True),
+            actor,
+            reason,
+            int(created_at if created_at is not None else time.time()),
+        ),
+    )
+    return seq
+
+
+def _latest_body_revision(
+    conn: sqlite3.Connection, task_id: str
+) -> Optional[BodyRevision]:
+    """The newest stored version of ``task_id``'s body, or ``None``."""
+    row = conn.execute(
+        "SELECT id, task_id, seq, body, sha256, blocks, actor, reason, created_at "
+        "FROM task_body_revisions WHERE task_id = ? ORDER BY seq DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return BodyRevision.from_row(row) if row is not None else None
+
+
+def record_body_revision(
+    conn: sqlite3.Connection,
+    task_id: str,
+    body: Optional[str],
+    *,
+    actor: Optional[str] = None,
+    reason: str = "edited",
+    confirm_body_replace: bool = False,
+) -> int:
+    """Set the task's body and append that version; returns its ``seq``.
+
+    This is the supported way to change a body outside the triage→todo
+    transition, so it carries the *same* guard as that transition. It used to
+    append a history row without touching ``tasks.body``, which let the stored
+    reference and the live body drift apart through a supported call — a body
+    could be appended that was never the task's body (measured 2026-12-03, this
+    card's point 4). Writing both in one transaction removes that degree of
+    freedom: after it returns, ``tasks.body`` *is* the newest revision.
+
+    Idempotent: a call with the body already stored writes nothing and returns
+    the existing seq. A body that would alter or drop a named requirement block
+    raises :class:`~hermes_cli.kanban_body_revision.BodyContentLoss` unless
+    ``confirm_body_replace=True``; nothing is written in that case.
+    """
+    with write_txn(conn):
+        row = conn.execute(
+            "SELECT body FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(task_id)
+        old_body = row["body"] or ""
+        latest = _latest_body_revision(conn, task_id)
+        if latest is not None and (latest.body or "") == (body or ""):
+            return latest.seq
+        diff = body_rev.compare_bodies(old_body, body or "")
+        if diff.loses_content and not confirm_body_replace:
+            raise body_rev.BodyContentLoss(diff)
+        if latest is None and old_body != (body or ""):
+            # Pre-feature task: its current body has no revision row, and it
+            # must not be the one version that disappears.
+            _insert_body_revision(
+                conn, task_id, old_body, actor=actor, reason="preserved_pre_change",
+            )
+        conn.execute(
+            "UPDATE tasks SET body = ? WHERE id = ?", (body, task_id)
+        )
+        return _insert_body_revision(conn, task_id, body, actor=actor, reason=reason)
+
+
+@dataclass(frozen=True)
+class BodyRevisionAudit:
+    """Result of re-checking a task's stored body history against itself.
+
+    A hash binds a row to the body stored *in that row*; it cannot bind a row
+    to the body that was really written, because SQLite has no sha256 function
+    for a trigger to compute. What the schema can do is refuse every in-place
+    change (UPDATE, DELETE-while-live, and INSERT OR REPLACE — see SCHEMA_SQL);
+    what is left is a forged plain INSERT, which this audit makes *visible*
+    rather than preventable. Reported, never raised: an auditor must be able to
+    inspect a damaged history, not be blocked by it.
+    """
+
+    task_id: str
+    revisions: int
+    seq_gaps: tuple[int, ...]
+    hash_mismatches: tuple[int, ...]
+    block_mismatches: tuple[int, ...]
+    live_body_matches_latest: bool
+    problems: tuple[str, ...]
+
+    @property
+    def intact(self) -> bool:
+        return not self.problems
+
+
+def audit_body_revisions(
+    conn: sqlite3.Connection, task_id: str
+) -> BodyRevisionAudit:
+    """Recompute every stored hash and compare the live body to the newest row.
+
+    ``hash_mismatches`` / ``block_mismatches`` are the seq numbers whose stored
+    reference does not match the body in the same row — the signature of a row
+    inserted around the kernel. ``live_body_matches_latest`` is False when
+    ``tasks.body`` has been changed without a revision, **and** for a task that
+    has no revision rows at all (the pre-feature state); ``intact`` speaks about
+    the stored rows, while that flag speaks about whether the live body is
+    anchored to one. Neither is folded into the other: an operator needs both
+    answers to tell "old board" from "someone edited around the kernel".
+    """
+    revisions = list_body_revisions(conn, task_id)
+    row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    live_body = (row["body"] or "") if row is not None else ""
+
+    problems: list[str] = []
+    actual = [r.seq for r in revisions]
+    expected = list(range(1, len(revisions) + 1))
+    seq_gaps: tuple[int, ...] = tuple()
+    if actual != expected:
+        missing = sorted(set(expected) - set(actual))
+        seq_gaps = tuple(missing)
+        problems.append(
+            f"seq not contiguous: stored {actual!r}, expected 1..{len(revisions)}"
+        )
+
+    hash_mismatches = tuple(
+        r.seq for r in revisions if r.sha256 != body_rev.body_sha256(r.body)
+    )
+    if hash_mismatches:
+        problems.append(f"sha256 does not match its own body at seq {list(hash_mismatches)!r}")
+
+    block_mismatches = tuple(
+        r.seq for r in revisions if r.blocks != body_rev.block_hashes(r.body)
+    )
+    if block_mismatches:
+        problems.append(
+            f"block hashes do not match its own body at seq {list(block_mismatches)!r}"
+        )
+
+    live_matches = bool(revisions) and (
+        body_rev.normalize_text(live_body)
+        == body_rev.normalize_text(revisions[-1].body)
+    )
+    if revisions and not live_matches:
+        problems.append(
+            f"live body differs from the newest revision (seq {revisions[-1].seq})"
+        )
+
+    return BodyRevisionAudit(
+        task_id=task_id,
+        revisions=len(revisions),
+        seq_gaps=seq_gaps,
+        hash_mismatches=hash_mismatches,
+        block_mismatches=block_mismatches,
+        live_body_matches_latest=live_matches,
+        problems=tuple(problems),
+    )
+
+
+def list_body_revisions(conn: sqlite3.Connection, task_id: str) -> list[BodyRevision]:
+    """Every stored version of ``task_id``'s body, oldest first."""
+    rows = conn.execute(
+        "SELECT id, task_id, seq, body, sha256, blocks, actor, reason, created_at "
+        "FROM task_body_revisions WHERE task_id = ? ORDER BY seq",
+        (task_id,),
+    ).fetchall()
+    return [BodyRevision.from_row(row) for row in rows]
+
+
+def get_body_revision(
+    conn: sqlite3.Connection, task_id: str, seq: int
+) -> Optional[BodyRevision]:
+    """One stored version by ``seq`` (1-based, oldest first)."""
+    row = conn.execute(
+        "SELECT id, task_id, seq, body, sha256, blocks, actor, reason, created_at "
+        "FROM task_body_revisions WHERE task_id = ? AND seq = ?",
+        (task_id, int(seq)),
+    ).fetchone()
+    return BodyRevision.from_row(row) if row is not None else None
+
+
+def _record_body_change(
+    conn: sqlite3.Connection,
+    task_id: str,
+    old_body: Optional[str],
+    new_body: Optional[str],
+    *,
+    actor: Optional[str],
+    reason: str,
+    created_at: Optional[int] = None,
+) -> None:
+    """Keep the pre-change body readable, then append the new version.
+
+    The pre-change body is appended whenever it is **not already the newest
+    stored version** — not only when the table is empty. The bootstrap branch
+    alone was a hole: if the live body had ever diverged from the newest
+    revision (a pre-feature task, an import, or any future write path that
+    forgets to record), the *diverged* version was silently dropped by the
+    next transition and the trail read as if it had never existed. Snapshotting
+    on divergence makes every version the transition can see part of the
+    history, which is what "the old body is always readable back" claims.
+    """
+    latest = _latest_body_revision(conn, task_id)
+    if latest is None:
+        _insert_body_revision(
+            conn, task_id, old_body, actor=actor,
+            reason="preserved_pre_change", created_at=created_at,
+        )
+    elif (latest.body or "") != (old_body or ""):
+        _insert_body_revision(
+            conn, task_id, old_body, actor=actor,
+            reason="preserved_diverged", created_at=created_at,
+        )
+    _insert_body_revision(
+        conn, task_id, new_body, actor=actor, reason=reason, created_at=created_at,
+    )
+
+
 def specify_triage_task(
     conn: sqlite3.Connection,
     task_id: str,
@@ -5878,6 +6250,7 @@ def specify_triage_task(
     body: Optional[str] = None,
     assignee: Optional[str] = None,
     author: Optional[str] = None,
+    confirm_body_replace: bool = False,
 ) -> bool:
     """Flesh out a triage task and promote it to ``todo``.
 
@@ -5891,6 +6264,14 @@ def specify_triage_task(
     dispatcher tick, which keeps the normal parent-gating behaviour intact
     for specified tasks that happen to have open parents.
 
+    ``body`` is guarded: every requirement block (a markdown heading plus the
+    text under it, and the preamble) that exists in the current body must
+    survive with an identical sha256. A body that would alter or drop one is
+    refused with :class:`hermes_cli.kanban_body_revision.BodyContentLoss`
+    (carrying the diff) unless the caller passes ``confirm_body_replace=True``
+    — the explicit confirmation. The transition is not performed on refusal:
+    the task stays in ``triage`` with its body untouched.
+
     ``author`` is recorded on an audit comment only when at least one of
     ``title`` / ``body`` / ``assignee`` actually changed — avoids noisy
     comment spam for status-only promotions.
@@ -5898,6 +6279,7 @@ def specify_triage_task(
     if title is not None and not title.strip():
         raise ValueError("title cannot be blank")
     assignee = _canonical_assignee(assignee)
+    now = int(time.time())
     with write_txn(conn):
         existing = conn.execute(
             "SELECT title, body, assignee FROM tasks WHERE id = ? AND status = 'triage'",
@@ -5905,6 +6287,23 @@ def specify_triage_task(
         ).fetchone()
         if existing is None:
             return False
+        old_body = existing["body"] or ""
+        # Idempotency is by *content*, not bytes: a proposed body whose
+        # normalised sha256 equals the stored one is not a change, so a
+        # repeated ``specify`` (or a reply differing only in trailing
+        # whitespace) cannot mint a revision. Measured 2026-12-03: three
+        # consecutive calls must leave the revision count unchanged.
+        body_changes = body is not None and (
+            body_rev.body_sha256(body or "") != body_rev.body_sha256(old_body)
+        )
+        diff = None
+        if body_changes:
+            diff = body_rev.compare_bodies(old_body, body or "")
+            if diff.loses_content and not confirm_body_replace:
+                # Raise inside the txn: nothing was written, so the task keeps
+                # its triage status and its body. The diff travels with the
+                # exception so the CLI can show what would have been lost.
+                raise body_rev.BodyContentLoss(diff)
         sets: list[str] = ["status = 'todo'"]
         params: list[Any] = []
         changed_fields: list[str] = []
@@ -5912,7 +6311,7 @@ def specify_triage_task(
             sets.append("title = ?")
             params.append(title.strip())
             changed_fields.append("title")
-        if body is not None and (body or "") != (existing["body"] or ""):
+        if body_changes:
             sets.append("body = ?")
             params.append(body)
             changed_fields.append("body")
@@ -5928,6 +6327,16 @@ def specify_triage_task(
         )
         if cur.rowcount != 1:
             return False
+        if body_changes and diff is not None:
+            _record_body_change(
+                conn, task_id, old_body, body, actor=author,
+                reason=(
+                    "specified_replace"
+                    if (confirm_body_replace and diff.loses_content)
+                    else "specified_append"
+                ),
+                created_at=now,
+            )
         if changed_fields and author and author.strip():
             # Inline INSERT (rather than ``add_comment``) because we're
             # already inside this function's write_txn — nested BEGIN
@@ -5943,15 +6352,19 @@ def specify_triage_task(
                     "Specified — updated "
                     + ", ".join(changed_fields)
                     + " and promoted to todo.",
-                    int(time.time()),
+                    now,
                 ),
             )
-        _append_event(
-            conn,
-            task_id,
-            "specified",
-            {"changed_fields": changed_fields} if changed_fields else None,
-        )
+        payload: dict = {"changed_fields": changed_fields} if changed_fields else {}
+        if body_changes and diff is not None:
+            payload["body_sha256"] = diff.new_sha256
+            payload["body_blocks_preserved"] = len(diff.preserved)
+            payload["body_blocks_added"] = list(diff.added)
+            if diff.loses_content:
+                payload["body_replace_confirmed"] = True
+                payload["body_blocks_changed"] = list(diff.changed)
+                payload["body_blocks_removed"] = list(diff.removed)
+        _append_event(conn, task_id, "specified", payload or None)
     # Outside the write_txn above, so we don't nest BEGIN IMMEDIATE — the
     # ready-promotion pass opens its own IMMEDIATE txn. This runs the same
     # logic the dispatcher would on its next tick, so a specified task
@@ -6243,6 +6656,10 @@ def delete_archived_task(conn: sqlite3.Connection, task_id: str) -> bool:
         conn.execute("DELETE FROM task_runs WHERE task_id = ?", (task_id,))
         conn.execute("DELETE FROM kanban_notify_subs WHERE task_id = ?", (task_id,))
         cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        if cur.rowcount == 1:
+            # History goes only with the task row: the revisions DELETE trigger
+            # aborts while the task still exists, so it must run after it.
+            conn.execute("DELETE FROM task_body_revisions WHERE task_id = ?", (task_id,))
         return cur.rowcount == 1
 
 
@@ -6265,6 +6682,9 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
         conn.execute("DELETE FROM task_events WHERE task_id = ?", (task_id,))
         conn.execute("DELETE FROM task_runs WHERE task_id = ?", (task_id,))
         conn.execute("DELETE FROM kanban_notify_subs WHERE task_id = ?", (task_id,))
+        # Task row already gone, so the append-only DELETE trigger allows the
+        # history to go with it.
+        conn.execute("DELETE FROM task_body_revisions WHERE task_id = ?", (task_id,))
     recompute_ready(conn)
     return True
 

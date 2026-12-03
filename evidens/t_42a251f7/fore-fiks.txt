@@ -1,0 +1,10 @@
+status: ready
+body foer: 425 tegn / 6 blokker
+body etter: 128 tegn / 1 blokker
+  FORSVANT # CI-klassifisering PR #33  a1b668082081a84b -> -
+  FORSVANT ## Baseline maa vaere sammenlignbar  3a45675d1b84c5cf -> -
+  FORSVANT ## Tre mulige utfall  cb7867d7e9198dbf -> -
+  FORSVANT ## Klassifisering per check  34cbf70b322ef0c2 -> -
+  FORSVANT ## Arbeidsflate (arvet defekt)  bb75f7a88b71a495 -> -
+  FORSVANT ## Styringsprinsipp  e4b9cfe90ba2c330 -> -
+DEFEKT: 6 av 6 kravblokker forsvant/endret, overgangen gikk gjennom (status=ready)

@@ -38,11 +38,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import os
 import re
 from dataclasses import dataclass
 from typing import Optional
 
+from hermes_cli import kanban_body_revision as body_rev
 from hermes_cli import kanban_db as kb
 from hermes_cli import profiles as profiles_mod
 
@@ -361,15 +363,29 @@ def decompose_task(
             return DecomposeOutcome(
                 task_id, False, "decomposer returned fanout=false with no title/body",
             )
+        # Same body contract as `specify`: a reply that would alter or drop one
+        # of the owner's requirement blocks is appended beside the original
+        # body instead of replacing it (measured 2026-12-03: the replacement
+        # path silently deleted five named sections).
+        final_body, _appended = body_rev.compose_spec_beside(
+            task.body,
+            body_val,
+            stamp=time.strftime("%Y-%m-%d", time.localtime()),
+        )
         with kb.connect_closing() as conn:
-            ok = kb.specify_triage_task(
-                conn,
-                task_id,
-                title=title_val,
-                body=body_val,
-                assignee=assignee_val,
-                author=audit_author,
-            )
+            try:
+                ok = kb.specify_triage_task(
+                    conn,
+                    task_id,
+                    title=title_val,
+                    body=final_body,
+                    assignee=assignee_val,
+                    author=audit_author,
+                )
+            except body_rev.BodyContentLoss as loss:
+                return DecomposeOutcome(
+                    task_id, False, "body guard: " + loss.diff.summary(),
+                )
         if not ok:
             return DecomposeOutcome(
                 task_id, False, "task moved out of triage before promotion",

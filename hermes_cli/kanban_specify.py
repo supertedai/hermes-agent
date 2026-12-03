@@ -35,9 +35,11 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Optional
 
+from hermes_cli import kanban_body_revision as body_rev
 from hermes_cli import kanban_db as kb
 
 from utils import env_int
@@ -74,6 +76,10 @@ heading, in this order:
 Rules:
   - Keep the tightened title close in meaning to the original idea — do
     NOT invent a different project.
+  - If the current body already carries named sections (markdown headings),
+    those are the owner's words: do NOT rewrite, reorder, merge or drop them.
+    Return a body that keeps every existing section unchanged and only adds
+    the new material below it.
   - If the original idea is already detailed, preserve its substance and
     just reformat into the sections above.
   - Never add invented requirements the user didn't hint at.
@@ -97,6 +103,12 @@ class SpecifyOutcome:
     ok: bool
     reason: str = ""
     new_title: Optional[str] = None
+    #: Unified diff against the previous body when the guard refused the
+    #: transition, else None.
+    diff: Optional[str] = None
+    #: True when the generated spec was appended below the owner's body
+    #: instead of replacing it.
+    appended: bool = False
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -144,6 +156,7 @@ def specify_task(
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    confirm_body_replace: bool = False,
 ) -> SpecifyOutcome:
     """Specify a single triage task and promote it to ``todo``.
 
@@ -151,6 +164,13 @@ def specify_task(
     failure modes (task not in triage, no aux client configured, API
     error, malformed response) — those surface via ``ok=False`` so the
     ``--all`` sweep can continue past individual failures.
+
+    ``confirm_body_replace`` is the explicit confirmation required before the
+    generated text may replace requirement blocks the owner wrote. Without it
+    a lossy reply is composed *beside* the original body (see
+    :func:`hermes_cli.kanban_body_revision.append_beside`); with it the reply
+    replaces the body and the previous version stays readable in
+    ``task_body_revisions``.
     """
     with kb.connect_closing() as conn:
         task = kb.get_task(conn, task_id)
@@ -232,19 +252,43 @@ def specify_task(
                 task_id, False, "LLM response missing title and body"
             )
 
+    final_body, appended = body_rev.compose_spec_beside(
+        task.body,
+        new_body,
+        confirm_replace=confirm_body_replace,
+        stamp=time.strftime("%Y-%m-%d", time.localtime()),
+    )
+
     with kb.connect_closing() as conn:
-        ok = kb.specify_triage_task(
-            conn,
-            task_id,
-            title=new_title,
-            body=new_body,
-            author=author or _profile_author(),
-        )
+        try:
+            ok = kb.specify_triage_task(
+                conn,
+                task_id,
+                title=new_title,
+                body=final_body,
+                author=author or _profile_author(),
+                confirm_body_replace=confirm_body_replace,
+            )
+        except body_rev.BodyContentLoss as loss:
+            # Defence in depth: the DB-layer guard refused a body that would
+            # have changed or dropped an existing requirement block. Nothing
+            # was written; the task is still in triage.
+            return SpecifyOutcome(
+                task_id,
+                False,
+                "body guard: " + loss.diff.summary(),
+                diff=loss.diff.render(),
+            )
     if not ok:
         # Race: someone else promoted / archived the task between our
         # read above and the write. Report, don't crash.
         return SpecifyOutcome(
             task_id, False, "task moved out of triage before promotion"
+        )
+    if appended:
+        return SpecifyOutcome(
+            task_id, True, "specified (spec appended beside the original body)",
+            new_title=new_title, appended=True,
         )
     return SpecifyOutcome(task_id, True, "specified", new_title=new_title)
 

@@ -1,0 +1,43 @@
+NEKTET: BodyContentLoss: 6 block(s) removed: # CI-klassifisering PR #33, ## Baseline maa vaere sammenlignbar, ## Tre mulige utfall, ## Klassifisering per check, ## Arbeidsflate (arvet defekt), ## Styringsprinsipp
+--- body (previous)
++++ body (proposed)
+@@ -1,22 +1,9 @@
+-# CI-klassifisering PR #33
++**Goal**
++Klassifiser CI-kjoeringen.
+ 
+-## Baseline maa vaere sammenlignbar
+-- samme base-sha
+-- samme runner-image
+-- samme cache-tilstand
+-- samme timeout
+-- samme miljoevariabler
++**Approach**
++- Les loggen
++- Klassifiser
+ 
+-## Tre mulige utfall
+-Groenn, roed eller uavklart.
+-
+-## Klassifisering per check
+-| check | utfall |
+-|---|---|
+-| unit | roed |
+-
+-## Arbeidsflate (arvet defekt)
+-Worktreet peker paa feil base.
+-
+-## Styringsprinsipp
+-Testomfang, commit og kontrolltype er eierens ord.
++**Acceptance criteria**
++- [ ] Alt er klassifisert
+status: triage
+body foer: 425 tegn / 6 blokker
+body etter: 425 tegn / 6 blokker
+  BEVART   # CI-klassifisering PR #33  a1b668082081a84b -> a1b668082081a84b
+  BEVART   ## Baseline maa vaere sammenlignbar  3a45675d1b84c5cf -> 3a45675d1b84c5cf
+  BEVART   ## Tre mulige utfall  cb7867d7e9198dbf -> cb7867d7e9198dbf
+  BEVART   ## Klassifisering per check  34cbf70b322ef0c2 -> 34cbf70b322ef0c2
+  BEVART   ## Arbeidsflate (arvet defekt)  bb75f7a88b71a495 -> bb75f7a88b71a495
+  BEVART   ## Styringsprinsipp  e4b9cfe90ba2c330 -> e4b9cfe90ba2c330
+OK: overgangen nektet aa endre 6 blokk(er); bodyen er uendret og kortet staar fortsatt i triage

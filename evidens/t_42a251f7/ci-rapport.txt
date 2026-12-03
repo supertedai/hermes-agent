@@ -1,0 +1,101 @@
+CI-rapport — kanban-suiten, test-id-nivå (ikke jobbnavn)
+========================================================
+
+Krav (eier, 2026-12-03): rapporten skal skille EKSISTERENDE GJELD fra NYE
+REGRESJONER, på test-id-nivå. Slice-/jobb-identitet er ikke stabil, så enhver
+sammenligning på jobbnavn eller antall er ugyldig.
+
+Omfang: alle `tests/hermes_cli/test_kanban*.py` (37 filer på denne grenen,
+36 på basen — den nye testfila er den 37.).
+
+Kommando (identisk på begge tre, serielt, eget --basetemp, flåtens release-venv):
+
+  HERMES_PYTHON=~/.hermes/hermes-agent/venv/bin/python \
+  scripts/run_tests.sh "tests/hermes_cli/test_kanban"*.py -j 1 -q \
+      --basetemp=/var/tmp/<unik>
+
+  basis : /opt/worktrees/pr34-base99   detached 99cacb079e
+  gren  : /opt/worktrees/pr34-hardening  (denne runden)
+
+Resultat
+--------
+  basis : 36 filer, 176 passerte, 4 feilet, 1 flaky (88,0 s)
+  gren  : 37 filer, 193 passerte, 4 feilet, 1 flaky (107,9 s)
+
+  193 - 176 = 17 = de nye testene i test_kanban_body_ref_integrity.py.
+
+Test-id-er som feiler, målt på BEGGE tre (mengdene er identiske):
+
+  tests/hermes_cli/test_kanban_notify.py::test_gateway_create_autosubscribes_on_explicit_board
+  tests/hermes_cli/test_kanban_notify.py::test_notifier_artifact_delivery_skips_missing_files
+  tests/hermes_cli/test_kanban_per_profile_cap.py::test_cap_2_balances_two_profiles
+  tests/hermes_cli/test_kanban_per_profile_cap.py::test_capped_tasks_dispatched_on_subsequent_tick
+
+Flaky på BEGGE tre (feilet på forsøk 1, passerte på retry — samme fil begge
+steder, altså eksisterende gjelds flakiness og ikke noe denne endringen innførte):
+
+  tests/hermes_cli/test_kanban_default_assignee.py::test_unassigned_task_auto_assigned_with_default_assignee
+
+NYE REGRESJONER (test-id-er som feiler på grenen og ikke på basen): INGEN.
+
+Eksisterende gjeld — hva den er (målt, ikke antatt)
+---------------------------------------------------
+* notify x2: `async def functions are not natively supported` — pytest-asyncio
+  er ikke installert i måle-venven. Miljøegenskap ved målingen, identisk på
+  basen; ikke kode.
+* per_profile_cap x2: dispatcher-returneringen i denne sandkassen gir tomme
+  `spawned`-lister (`DispatchResult(reclaimed=0, promoted=0, spawned=[], ...)`),
+  identisk på basen; ikke kode.
+* default_assignee: samme `DispatchResult`-form, og filen er flaky på begge tre.
+
+Metodesvakhet som er rapportert, ikke skjult: kjøringen er seriell fordi
+parallell per-fil-kjøring med delt --basetemp gir falske feil i denne
+sandkassen (Directory not empty / disk I/O error). Seriell kjøring er derfor
+målingen, og begge tre er målt med samme kommando.
+
+Rådata (ikke vedlagt, ligger på verten for denne kjøringen):
+  /var/tmp/base-serial.txt   (36 filer, 99cacb079e)
+  /var/tmp/head-final.txt    (37 filer, denne grenen)
+
+CI (GitHub Actions, supertedai/hermes-agent PR #34)
+===================================================
+Lokal suite er ikke det samme som CI-delsuiten. CI kjører 8 slices + lints, og
+slices-identitet er ikke stabil. Sammenligningen under er derfor gjort på
+test-id-nivå mellom to CI-kjøringer av samme gren:
+
+  forrige head 59bad1c542  (run 47157580825): 34 feilende/error-test-id-er
+  nytt head     04fe6f86cd (run 47164575310): 33 feilende/error-test-id-er
+  (mellomhead 9203226123, run 47162414224: 33 — samme mengde)
+
+  nye test-id-er på nytt head : 0
+  borte på nytt head          : tests/hermes_cli/test_config_read_guard.py::
+                                test_no_raw_config_yaml_reads_outside_owner_modules
+                                (ikke tilskrevet denne endringen; sannsynligvis
+                                slice-/flakiness-avhengig, siden diffen ikke rører
+                                config-lesing)
+
+Jobbnivå, for fullstendighet — IKKE grunnlaget for dommen (jobb-/slice-navn er
+ikke stabile, jf. kravet):
+
+  sjekk                         59bad1c542   9203226123   04fe6f86cd   vurdering
+  infographic-check             failure      failure      failure      eksisterende gjeld
+  Windows footguns (blocking)   failure      failure      failure      eksisterende gjeld
+  ruff enforcement (blocking)   success      FAILURE      success      var min, rettet
+
+Ruff-feilen på 9203226123 var ekte og min: `evidens/t_42a251f7/
+repro_referanseflytting.py` kalte `Path.read_text()` uten `encoding=`.
+Rettet til `encoding="utf-8"` i oppfølgingscommiten; på 04fe6f86cd er jobben
+grønn (målt, ikke antatt). Footgun-jobben på 04fe6f86cd finner fortsatt bare de
+to eksisterende treffene — `hermes_cli/web_server.py:4754` og
+`hermes_cli/dashboard_auth/user_store.py:129` — og ingenting i denne grenens
+filer (`✗ 2 Windows footgun(s) found across 911 file(s)`).
+
+Merk: `no checks reported` på grenen betyr ikke at CI er grønn; det betyr at
+API-et ikke fant kjøringer for den ref-en i det kallet. Kjøringene over ble
+funnet med `gh run list --branch wt/t_42a251f7`.
+
+CI er fortsatt RØD på denne grenen, og det er ikke skjult: 33 test-id-er,
+infographic-check og footguns feiler — alle tre målt identisk på 59bad1c542
+(unntatt test-id-mengden, som gikk fra 34 til 33). Ingenting av det er denne
+endringens.
+

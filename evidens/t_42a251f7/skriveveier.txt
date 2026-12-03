@@ -1,0 +1,93 @@
+Skriveveier til task_body_revisions og til tasks.body
+=====================================================
+Målt på nytt head: hver linje er lest ut av fila, ikke gjettet.
+
+Linjenumrene hører til denne grenens head. Ved tvil: `grep -n` selv.
+
+A. SKRIVEVEIER TIL task_body_revisions (referansen)
+---------------------------------------------------
+Tabell og triggere (SCHEMA_SQL, hermes_cli/kanban_db.py):
+  1337  CREATE TABLE task_body_revisions (UNIQUE(task_id, seq))
+  1365  task_body_revisions_no_update   BEFORE UPDATE  → RAISE(ABORT), alltid
+  1371  task_body_revisions_no_delete   BEFORE DELETE  → ABORT så lenge kortet finnes
+  1397  task_body_revisions_no_replace  BEFORE INSERT  → ABORT når id eller
+        (task_id, seq) allerede finnes   [NY i denne runden]
+
+INSERT — det finnes nøyaktig én funksjon som skriver rader:
+  5997  kanban_db._insert_body_revision()          (eneste INSERT-setning)
+        kallsteder:
+  3291    create_task()                            → seq 1, reason="created"
+  6088    record_body_revision()                    → body-API, egen txn
+  6229    _record_body_change()                     → "preserved_pre_change"
+  6234    _record_body_change()                     → "preserved_diverged" [NY]
+  6238    _record_body_change()                     → "specified_append"/"specified_replace"
+  6329      ← eneste kallsteder for _record_body_change: specify_triage_task()
+
+UPDATE — ingen. Triggeren på 1365 avviser alle UPDATE-er, også de som bare
+        prøver å endre sha256/blocks. Målt: referanse-probe.txt A, H3.
+
+DELETE — to steder, begge etter at tasks-raden er slettet:
+  6634  delete_archived_task()  (DELETE FROM tasks først, deretter revisjoner)
+  6664  delete_task()           (samme rekkefølge)
+        Triggeren på 1371 gjør dette til den ene bevisste veien historikken
+        kan forsvinne, og den krever en hard-sletting av et arkivert kort.
+
+INSERT OR REPLACE — ikke en egen skrivevei i koden, men en SQL-form som
+        tidligere traff tabellen: REPLACE = DELETE + INSERT, og SQLite fyrer
+        DELETE-triggere for den implisitte slettingen bare når
+        `PRAGMA recursive_triggers=ON` (default OFF, per tilkobling). Målt i
+        referanse-probe.txt B og C: raden ble erstattet in place. Nå avvist av
+        triggeren på 1397 (målt: E, F, H1, H2).
+
+MIGRASJON — ingen egen migrasjon skriver rader til tabellen. `init_db()` kjører
+        `executescript(SCHEMA_SQL)` med `CREATE ... IF NOT EXISTS`, altså
+        oppretting av tabell/indeks/triggere på eksisterende brett, ikke
+        omskriving av rader. `_REBUILD_SPECS` i kanban_db.py lister ikke
+        task_body_revisions, så tabellegjenoppbyggingen rører den ikke.
+
+B. SKRIVEVEIER TIL tasks.body (innholdet referansen peker på)
+-------------------------------------------------------------
+  3229  create_task(): INSERT INTO tasks (...)            (body ved opprettelse)
+  6322  specify_triage_task(): UPDATE tasks SET ... body = ?   (triage→todo)
+  6092  record_body_revision(): UPDATE tasks SET body = ?  [NY i denne runden]
+
+  Ingen andre steder i hermes_cli/, agent/, tools/ eller gateway/ skriver
+  `tasks.body` (målt med `grep -rn "SET body\|body = ?"`). Det finnes ingen
+  `update_task(body=...)`-funksjon.
+
+C. KAN SVARET «JA» PÅ «kan referansen selv flyttes»?
+----------------------------------------------------
+Nei for hver støttet skrivevei, målt — med to forbehold som er navngitt:
+
+  * UPDATE av sha256/blocks: avvist (trigger 1365). Målt A, H3.
+  * INSERT OR REPLACE, begge stavemåter: avvist (trigger 1397). Målt E, F,
+    H1, H2. FØR denne runden: ALLOWED (B, C) — det var omgåelsen.
+  * confirm_body_replace=True: skriver ny body + ny hash i samme transaksjon,
+    men den gamle revisjonen blir stående som egen rad med sin egen id, body
+    og hash. Målt i test_reference_confirm_body_replace_keeps_the_old_
+    reference_as_its_own_revision.
+  * record_body_revision(): skrev før historikk uten å skrive tasks.body, slik
+    at referansen kunne peke på en versjon som aldri var kortets body. Nå
+    skrives begge i samme transaksjon, og funksjonen har samme vern som
+    overgangen (BodyContentLoss uten bekreftelse).
+
+  Forbehold 1 — rå SQL kan fortsatt legge inn en NY rad (plain INSERT med ny
+  seq) med en sha256 som ikke stemmer med bodyen i samme rad. SQLite har ingen
+  sha256-funksjon, så en trigger kan ikke regne den ut og avvise. Det er ikke
+  mulig å forhindre i databasen; det er gjort synlig med
+  `audit_body_revisions()` (kanban_db.py:6123), som regner hver rad på nytt og
+  rapporterer avvik. Målt: test_reference_forged_plain_insert_is_visible_to_the_
+  audit. En aktør med rå SQL kan også DROPpe triggerne; da er hele tabellen
+  utenfor vern, og svaret er «ingen mekanisme i samme database beskytter mot
+  den som eier fila».
+  Forbehold 2 — historikken forsvinner fortsatt når et arkivert kort
+  hard-slettes (delete_task/delete_archived_task). Det er bevisst: raden det
+  refereres til er borte, så det finnes ingen referanse igjen å beskytte.
+
+D. REGRESJON MOT «gamle revisjoner blir stående»
+------------------------------------------------
+  bootstrap-en i _record_body_change() sjekket før om tabellen var TOM. Hadde
+  bodyen og siste revisjon først divergert, ble den divergerte versjonen
+  droppet av neste overgang (målt: [1,2] i stedet for [1,2,3] på 99cacb079e).
+  Nå tas det en snapshot når live-bodyen avviker fra nyeste rad, med
+  reason="preserved_diverged" (kanban_db.py:6206-6240).

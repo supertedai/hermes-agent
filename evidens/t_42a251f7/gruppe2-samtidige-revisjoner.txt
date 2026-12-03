@@ -1,0 +1,12 @@
+$ /home/morten/.hermes/hermes-agent/venv/bin/python -m pytest tests/hermes_cli/test_kanban_body_ref_integrity.py -k concurrent_revision -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.15, pytest-9.1.1, pluggy-1.6.0 -- /home/morten/.hermes/hermes-agent/venv/bin/python
+rootdir: /opt/worktrees/pr34-hardening
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 17 items / 15 deselected / 2 selected
+
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_concurrent_revision_two_connections_share_one_seq_and_lose_nothing PASSED [ 50%]
+tests/hermes_cli/test_kanban_body_ref_integrity.py::test_concurrent_revision_two_threads_through_the_api_never_share_a_seq PASSED [100%]
+
+======================= 2 passed, 15 deselected in 1.04s =======================

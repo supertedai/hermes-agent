@@ -1,0 +1,16 @@
+# repro_referanseflytting.py kjørt i dette treet på HEAD 2377d2a885
+# (DDL-en den måler er uendret fra 9203226123; mellom dem er bare en docstring)
+$ /home/morten/.hermes/hermes-agent/venv/bin/python evidens/t_42a251f7/repro_referanseflytting.py
+recursive_triggers default: 0
+A  UPDATE sha256/blocks: REFUSED -> IntegrityError: task_body_revisions is append-only
+B  INSERT OR REPLACE by UNIQUE(task_id,seq), auto id: ALLOWED -> [{'id': 2, 'seq': 1, 'body': 'FORGED', 'sha256': 'FORGED_HASH'}]
+C  INSERT OR REPLACE by explicit id=1: ALLOWED -> [{'id': 1, 'seq': 1, 'body': 'FORGED', 'sha256': 'FORGED_HASH'}]
+D  B with recursive_triggers=ON: REFUSED -> IntegrityError: task_body_revisions is append-only while the task exists
+E  B with BEFORE INSERT guard: REFUSED -> IntegrityError: task_body_revisions is append-only (seq/id already taken)
+F  C with BEFORE INSERT guard: REFUSED -> IntegrityError: task_body_revisions is append-only (seq/id already taken)
+G  plain INSERT of a fresh seq (must still work): ALLOWED -> [{'id': 1, 'seq': 1, 'body': '## Krav\n- eiers krav', 'sha256': 'REAL_HASH'}, {'id': 2, 'seq': 2, 'body': '## Krav\n- nytt', 'sha256': 'H2'}]
+H  triggers in shipped DDL: ['task_body_revisions_no_delete', 'task_body_revisions_no_replace', 'task_body_revisions_no_update']
+H1 REPLACE by (task_id, seq): REFUSED -> task_body_revisions is append-only (id or seq already taken)
+H2 REPLACE by id: REFUSED -> task_body_revisions is append-only (id or seq already taken)
+H3 UPDATE hash columns: REFUSED -> task_body_revisions is append-only
+H4 row after attempts: {'seq': 1, 'body': '## Krav\n- eiers krav', 'sha256': 'REAL_HASH'}

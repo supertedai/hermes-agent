@@ -1,0 +1,8 @@
+# Kjoert mot UFIKSET kode (056547bd) med ekte CLI: ./hermes kanban specify <id> --author morten
+# Aux-LLM stubet via sitecustomize paa PYTHONPATH (ingen nettverkskall).
+Specified t_850608d4 → todo — retitled: 'Klassifiser CI-kjoeringen'
+MANGLER  ## Baseline maa vaere sammenlignbar
+MANGLER  ## Tre mulige utfall
+MANGLER  ## Styringsprinsipp
+BEVART  **Goal**
+status: ready | tegn: 52

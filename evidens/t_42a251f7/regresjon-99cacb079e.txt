@@ -1,0 +1,116 @@
+Regresjonsbevis: tests/hermes_cli/test_kanban_body_ref_integrity.py
+mot 99cacb079e (head før denne runden) og mot nytt head.
+
+Kommando (begge tre, cwd i treet, flåtens release-venv):
+  ~/.hermes/hermes-agent/venv/bin/python -m pytest \
+      tests/hermes_cli/test_kanban_body_ref_integrity.py -v --tb=line \
+      -p no:cacheprovider --basetemp=/var/tmp/<unik>
+
+TRE 1 — /opt/worktrees/pr34-base99, detached HEAD 99cacb079e
+  (testfila kopiert inn uendret fra denne grenen)
+
+  9 passed, 8 failed
+
+TRE 2 — /opt/worktrees/pr34-hardening (denne grenen, nytt head)
+  17 passed, 0 failed   (se gruppe1..gruppe4-*.txt for per-gruppe-kjøringene)
+
+-----------------------------------------------------------------------------
+Klassifisering per test — hva som faktisk feiler på 99cacb079e, og hvorfor
+-----------------------------------------------------------------------------
+
+A. EGENSKAP SOM FAKTISK FEILER PÅ 99cacb079e (denne runden lukker den)
+
+  1. test_repeated_specify_after_retriage_writes_no_revision_and_no_second_copy
+     E   AssertionError: the same spec must not be appended twice
+     test_kanban_body_ref_integrity.py:214
+     → på 99cacb079e blir den samme specen lagt ved siden av bodyen en gang
+       til, og det opprettes en ny revisjon for en body som allerede finnes.
+
+  2. test_reference_insert_or_replace_cannot_move_a_stored_reference
+     E   Failed: DID NOT RAISE DatabaseError
+     test_kanban_body_ref_integrity.py:477
+     → HOVEDFUNNET. `INSERT OR REPLACE` erstattet revisjonsraden in place:
+       gammel body + sha256 + blocks borte, ny hash regnet ut for nytt innhold.
+       Endringen så intakt ut etterpå. Målt i referanse-probe.txt (B og C).
+
+  3. test_reference_record_body_revision_cannot_diverge_live_body_from_history
+     E   AssertionError: assert '# CI-klassif...ierens ord.\n' == '# CI-klassif...n- lagt til\n'
+     test_kanban_body_ref_integrity.py:542
+     → `record_body_revision` skrev historikk uten å skrive `tasks.body`:
+       referansen kunne peke på en versjon som aldri var kortets body.
+
+  4. test_reference_record_body_revision_cannot_bypass_the_guard
+     E   Failed: DID NOT RAISE BodyContentLoss
+     test_kanban_body_ref_integrity.py:552
+     → samme funksjon var en bakdør rundt `BodyContentLoss`.
+
+  5. test_reference_diverged_live_body_is_snapshotted_by_the_next_transition
+     E   assert [1, 2] == [1, 2, 3]
+     test_kanban_body_ref_integrity.py:590
+     → en body som hadde nådd kortet utenom kjernen (pre-feature-kort, import)
+       ble droppet av neste overgang; historikken leste som om den aldri fantes.
+
+B. NY EVNE — API-ET FINNES IKKE PÅ 99cacb079e (ikke en egenskapsregresjon)
+
+  6. test_audit_reports_an_intact_history_after_a_confirmed_replace
+  7. test_audit_flags_a_live_body_that_differs_from_the_newest_revision
+  8. test_reference_forged_plain_insert_is_visible_to_the_audit
+     E   AttributeError: module 'hermes_cli.kanban_db' has no attribute
+         'audit_body_revisions'
+     → `audit_body_revisions` er ny i denne runden. Disse tre beviser den nye
+       evnen (tamper-evidence), ikke en egenskap gammel kode brøt.
+
+C. PASSERER ALLEREDE PÅ 99cacb079e — pinnet, ikke en regresjon
+
+  - test_repeated_specify_three_times_mints_exactly_one_revision
+      (statusporten hindret kall 2 og 3 allerede)
+  - test_repeated_specify_with_the_identical_body_is_a_kernel_noop
+  - test_concurrent_revision_two_connections_share_one_seq_and_lose_nothing
+      (UNIQUE(task_id, seq) holdt allerede; testen beviser at den holder)
+  - test_concurrent_revision_two_threads_through_the_api_never_share_a_seq
+  - test_partial_block_edit_is_detected_per_block_and_named[shorter|longer|
+    reworded_same_meaning]   (per-blokk-deteksjonen fantes, se punkt 3-kravet)
+  - test_reference_update_of_stored_hash_and_blocks_is_refused
+  - test_reference_confirm_body_replace_keeps_the_old_reference_as_its_own_revision
+
+Merk om 2: på 99cacb079e bruker testen den ekte DDL-en fra `kanban_db.py`
+(gjennom `kb.connect()`/`init_db`), ikke en kopi. Det er derfor dette er en
+måling av produktet og ikke av en probe.
+
+-----------------------------------------------------------------------------
+Rå utskrift fra 99cacb079e (pytest -v --tb=line)
+-----------------------------------------------------------------------------
+test_repeated_specify_three_times_mints_exactly_one_revision PASSED
+test_repeated_specify_after_retriage_writes_no_revision_and_no_second_copy FAILED
+test_repeated_specify_with_the_identical_body_is_a_kernel_noop PASSED
+test_concurrent_revision_two_connections_share_one_seq_and_lose_nothing PASSED
+test_concurrent_revision_two_threads_through_the_api_never_share_a_seq PASSED
+test_partial_block_edit_is_detected_per_block_and_named[shorter] PASSED
+test_partial_block_edit_is_detected_per_block_and_named[longer] PASSED
+test_partial_block_edit_is_detected_per_block_and_named[reworded_same_meaning] PASSED
+test_reference_update_of_stored_hash_and_blocks_is_refused PASSED
+test_reference_insert_or_replace_cannot_move_a_stored_reference FAILED
+test_reference_confirm_body_replace_keeps_the_old_reference_as_its_own_revision PASSED
+test_reference_record_body_revision_cannot_diverge_live_body_from_history FAILED
+test_reference_record_body_revision_cannot_bypass_the_guard FAILED
+test_reference_diverged_live_body_is_snapshotted_by_the_next_transition FAILED
+test_audit_reports_an_intact_history_after_a_confirmed_replace FAILED
+test_audit_flags_a_live_body_that_differs_from_the_newest_revision FAILED
+test_reference_forged_plain_insert_is_visible_to_the_audit FAILED
+
+E   AssertionError: the same spec must not be appended twice
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:214
+E   Failed: DID NOT RAISE DatabaseError
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:477
+E   AssertionError: assert '# CI-klassif...ierens ord.\n' == '# CI-klassif...n- lagt til\n'
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:542
+E   Failed: DID NOT RAISE BodyContentLoss
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:552
+E   assert [1, 2] == [1, 2, 3]
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:590
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'audit_body_revisions'
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:612
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'audit_body_revisions'
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:636
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'audit_body_revisions'
+/opt/worktrees/pr34-base99/tests/hermes_cli/test_kanban_body_ref_integrity.py:655

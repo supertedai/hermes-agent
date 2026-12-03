@@ -1,0 +1,8 @@
+# Kjoert mot FIKSET kode (denne grenen) med ekte CLI: ./hermes kanban specify <id> --author morten
+# Aux-LLM stubet via sitecustomize paa PYTHONPATH (ingen nettverkskall).
+Specified t_d3206d91 → todo — retitled: 'Klassifiser CI-kjoeringen' (spec appended beside the original body)
+BEVART  ## Baseline maa vaere sammenlignbar
+BEVART  ## Tre mulige utfall
+BEVART  ## Styringsprinsipp
+BEVART  **Goal**
+status: ready | tegn: 293
