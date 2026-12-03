@@ -1,0 +1,144 @@
+FFFFFFFFFFFFFFFFFFFF.FFFFFFFFFFF                                         [100%]
+=================================== FAILURES ===================================
+E   TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:64: TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+E   TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:91: TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:105: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:105: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:105: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'UnlinkForceRequired'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:127: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'UnlinkForceRequired'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:155: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:203: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:221: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   sqlite3.OperationalError: no such trigger: task_links_epoch_insert
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:250: sqlite3.OperationalError: no such trigger: task_links_epoch_insert
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:284: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:294: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:322: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:368: TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+E   TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:393: TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+E   TypeError: promote_task() got an unexpected keyword argument 'before_commit'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:416: TypeError: promote_task() got an unexpected keyword argument 'before_commit'
+E   TypeError: promote_task() got an unexpected keyword argument 'before_commit'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:448: TypeError: promote_task() got an unexpected keyword argument 'before_commit'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:463: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:480: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   TypeError: promote_task() got an unexpected keyword argument 'before_commit'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:510: TypeError: promote_task() got an unexpected keyword argument 'before_commit'
+E   sqlite3.OperationalError: no such column: "deps_epoch"
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:552: sqlite3.OperationalError: no such column: "deps_epoch"
+E   sqlite3.IntegrityError: UNIQUE constraint failed: task_links.parent_id, task_links.child_id
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:587: sqlite3.IntegrityError: UNIQUE constraint failed: task_links.parent_id, task_links.child_id
+E   AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:605: AttributeError: module 'hermes_cli.kanban_db' has no attribute 'dependency_epoch'
+E   TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:615: TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+E   TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:629: TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+E   AssertionError: exactly one claim may win, got []
+    assert 0 == 1
+     +  where 0 = len([])
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:667: AssertionError: exactly one claim may win, got []
+E   TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py:694: TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+E   SystemExit: 2
+----------------------------- Captured stderr call -----------------------------
+usage: __main__.py {kanban} ...
+__main__.py: error: unrecognized arguments: --json
+/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/argparse.py:2627: SystemExit: 2
+E   SystemExit: 2
+----------------------------- Captured stderr call -----------------------------
+usage: __main__.py {kanban} ...
+__main__.py: error: unrecognized arguments: --reason trying to skip the gate --json
+/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/argparse.py:2627: SystemExit: 2
+E   SystemExit: 2
+----------------------------- Captured stderr call -----------------------------
+usage: __main__.py {kanban} ...
+__main__.py: error: unrecognized arguments: --reason parent re-scoped by operator --actor morten --force --json
+/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/argparse.py:2627: SystemExit: 2
+E   TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/plugins/test_kanban_unlink_parity.py:218: TypeError: unlink_tasks() got an unexpected keyword argument 'reason'
+=============================== warnings summary ===============================
+tests/hermes_cli/test_kanban_unlink_guarded.py::test_two_simultaneous_claims_produce_exactly_one_run
+  /home/morten/.hermes/hermes-agent/.venv/lib/python3.11/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-4 (_claim)
+  
+  Traceback (most recent call last):
+    File "/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/threading.py", line 1045, in _bootstrap_inner
+      self.run()
+    File "/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/threading.py", line 982, in run
+      self._target(*self._args, **self._kwargs)
+    File "/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py", line 651, in _claim
+      task = kb.claim_task(
+             ^^^^^^^^^^^^^^
+  TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/hermes_cli/test_kanban_unlink_guarded.py::test_two_simultaneous_claims_produce_exactly_one_run
+  /home/morten/.hermes/hermes-agent/.venv/lib/python3.11/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-3 (_claim)
+  
+  Traceback (most recent call last):
+    File "/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/threading.py", line 1045, in _bootstrap_inner
+      self.run()
+    File "/home/morten/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/threading.py", line 982, in run
+      self._target(*self._args, **self._kwargs)
+    File "/opt/agent-work/hermes-agent/.worktrees/t_35246ebb-base/tests/hermes_cli/test_kanban_unlink_guarded.py", line 651, in _claim
+      task = kb.claim_task(
+             ^^^^^^^^^^^^^^
+  TypeError: claim_task() got an unexpected keyword argument 'reject_info'
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_unlinked_event_carries_actor_and_reason
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_actor_defaults_to_profile_and_session
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_unlink_without_reason_is_rejected[None]
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_unlink_without_reason_is_rejected[]
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_unlink_without_reason_is_rejected[   ]
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_unlink_non_terminal_parent_requires_force
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_deps_epoch_bumps_on_every_graph_write_including_direct_sql
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_deps_epoch_is_per_child
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_direct_update_of_a_link_also_bumps_the_epoch
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_triggers_are_reinstalled_on_initialisation
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_claim_records_validated_epoch_in_claimed_event
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_claim_with_stale_expected_epoch_is_refused_with_own_code
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_incident_replay_edge_removed_between_listing_and_claim
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_toctou_claim_rejects_when_edge_removed_inside_window
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_toctou_claim_rejects_when_parent_leaves_terminal_state
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_toctou_promote_rejects_when_edge_removed_inside_window
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_toctou_promote_rejects_when_parent_stops_being_done
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_promote_with_stale_expected_epoch_is_refused
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_promote_dry_run_honours_the_expected_epoch
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_forced_promote_rejects_a_blocker_that_appears_inside_the_window
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_migration_seeds_the_epoch_from_the_existing_edge_set
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_orphan_edge_can_be_cleaned_up_without_force
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_deleting_a_task_cascades_its_links_and_bumps_the_child_epoch
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_claim_on_missing_task_reports_the_code
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_claim_reports_task_status_change_as_not_ready
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_two_simultaneous_claims_produce_exactly_one_run
+FAILED tests/hermes_cli/test_kanban_unlink_guarded.py::test_recompute_promotes_after_forced_unlink_and_records_epoch
+FAILED tests/plugins/test_kanban_unlink_parity.py::test_parity_missing_reason
+FAILED tests/plugins/test_kanban_unlink_parity.py::test_parity_non_terminal_parent_without_force
+FAILED tests/plugins/test_kanban_unlink_parity.py::test_parity_force_with_reason_is_allowed_and_audited
+FAILED tests/plugins/test_kanban_unlink_parity.py::test_parity_no_such_link
+31 failed, 1 passed, 2 warnings in 10.81s

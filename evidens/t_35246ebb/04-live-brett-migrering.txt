@@ -1,0 +1,8 @@
+levende brett (read-only): {'deps_epoch': True, 'epoch_triggers': ['task_links_epoch_delete', 'task_links_epoch_insert'], 'tasks': 2327, 'links': 346, 'events': 25080, 'unlinked_events': 3}
+kopi etter migrering:     {'deps_epoch': True, 'epoch_triggers': ['task_links_epoch_delete', 'task_links_epoch_insert', 'task_links_epoch_update', 'tasks_delete_cascade_links'], 'tasks': 2327, 'links': 346, 'events': 25080, 'unlinked_events': 3}
+historiske unlinked-hendelser (skrevet før fiksen):
+  t_7fdc436f: {"parent": "t_a496c7e6", "child": "t_7fdc436f"}
+  t_bfded048: {"parent": "t_66459f00", "child": "t_bfded048"}
+  t_d73cba46: {"parent": "t_66459f00", "child": "t_d73cba46"}
+kant t_36dd435b -> efc-dv-45b76e34440c (forelderstatus 'done'): unlink=True, epoke 0 -> 1 -> 2 (direkte SQL-insert)
+OK: migrering og epoke verifisert paa kopi; originalen er ikke skrevet

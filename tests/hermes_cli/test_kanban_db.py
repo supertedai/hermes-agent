@@ -1022,8 +1022,16 @@ def test_unlink_tasks_triggers_recompute_ready(kanban_home):
         b = kb.create_task(conn, title="child", parents=[a, c])
         assert kb.get_task(conn, b).status == "todo"
 
-        # Remove the blocking dependency C → B.
-        removed = kb.unlink_tasks(conn, c, b)
+        # Remove the blocking dependency C → B. C is not terminal, so the
+        # audited contract (t_35246ebb) requires force + reason.
+        removed = kb.unlink_tasks(
+            conn,
+            c,
+            b,
+            reason="test: drop the blocking dependency to prove immediate promotion",
+            actor="test:suite",
+            force=True,
+        )
         assert removed is True
 
         # B's only remaining parent is A (done) → must be ready immediately.

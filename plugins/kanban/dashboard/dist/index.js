@@ -86,6 +86,27 @@
     return body || raw;
   }
 
+  // Structured counterpart to ``parseApiErrorMessage``: the audited-unlink
+  // endpoints answer with ``{"detail": {"ok": false, "code": "...", "message":
+  // "..."}}`` so a client can branch on ``code`` instead of matching prose.
+  // Returns ``{code, message}`` or ``null`` when the body isn't structured.
+  function parseApiErrorPayload(err) {
+    const raw = (err && err.message) ? String(err.message) : String(err || "");
+    const m = raw.match(/^(\d{3}):\s*(.*)$/s);
+    const body = m ? m[2] : raw;
+    try {
+      const parsed = JSON.parse(body);
+      const detail = parsed && parsed.detail;
+      if (detail && typeof detail === "object" && detail.code) {
+        return {
+          code: String(detail.code),
+          message: typeof detail.message === "string" ? detail.message : "",
+        };
+      }
+    } catch (_e) { /* not JSON — no structured payload */ }
+    return null;
+  }
+
   // Order matches BOARD_COLUMNS in plugin_api.py.
   const COLUMN_ORDER = ["triage", "todo", "ready", "running", "blocked", "done"];
   // English fallback dictionaries — used when the i18n catalog is missing
@@ -3309,11 +3330,53 @@
       }).then(function () { load(); props.onRefresh(); })
         .catch(function (e) { setErr(String(e.message || e)); });
     };
-    const removeLink = function (parentId) {
-      const qs = new URLSearchParams({ parent_id: parentId, child_id: props.taskId });
-      return SDK.fetchJSON(withBoard(`${API}/links?${qs}`, boardSlug), { method: "DELETE" })
+    // Dependency removal is an audited action (t_35246ebb): the API refuses
+    // an unlink without a reason, and refuses an edge from a non-terminal
+    // parent unless `force` is set. The dashboard asks for both here so the
+    // UI cannot end up as the surface that "forgot" what the CLI enforces.
+    const deleteLink = function (parentId, childId) {
+      const answer = window.prompt(
+        "Reason for removing the dependency " + parentId + " \u2192 " + childId + "?\n"
+          + "It is recorded on the task's event log and must say why.",
+        ""
+      );
+      if (answer === null) return Promise.resolve(); // cancelled
+      const reason = String(answer).trim();
+      if (!reason) {
+        setErr("A reason is required to remove a dependency.");
+        return Promise.resolve();
+      }
+      const send = function (force) {
+        const qs = new URLSearchParams({
+          parent_id: parentId, child_id: childId, reason: reason,
+        });
+        if (force) qs.set("force", "true");
+        return SDK.fetchJSON(withBoard(`${API}/links?${qs}`, boardSlug), { method: "DELETE" });
+      };
+      return send(false)
         .then(function () { load(); props.onRefresh(); })
-        .catch(function (e) { setErr(String(e.message || e)); });
+        .catch(function (e) {
+          const info = parseApiErrorPayload(e);
+          if (!info || info.code !== "force_required") {
+            setErr(info ? info.message : parseApiErrorMessage(e));
+            return;
+          }
+          const proceed = window.confirm(
+            "The parent task is not done or archived, so this link is a live "
+              + "dependency gate.\n\nRemoving it is allowed only as a forced, "
+              + "recorded deviation.\n\nRemove it anyway?"
+          );
+          if (!proceed) return;
+          return send(true)
+            .then(function () { load(); props.onRefresh(); })
+            .catch(function (e2) {
+              const info2 = parseApiErrorPayload(e2);
+              setErr(info2 ? info2.message : parseApiErrorMessage(e2));
+            });
+        });
+    };
+    const removeLink = function (parentId) {
+      return deleteLink(parentId, props.taskId);
     };
     const addChild = function (childId) {
       return SDK.fetchJSON(withBoard(`${API}/links`, boardSlug), {
@@ -3324,10 +3387,7 @@
         .catch(function (e) { setErr(String(e.message || e)); });
     };
     const removeChild = function (childId) {
-      const qs = new URLSearchParams({ parent_id: props.taskId, child_id: childId });
-      return SDK.fetchJSON(withBoard(`${API}/links?${qs}`, boardSlug), { method: "DELETE" })
-        .then(function () { load(); props.onRefresh(); })
-        .catch(function (e) { setErr(String(e.message || e)); });
+      return deleteLink(props.taskId, childId);
     };
 
     const toggleHomeSubscription = function (platform, currentlySubscribed) {

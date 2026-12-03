@@ -87,7 +87,7 @@ import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from toolsets import get_toolset_names
@@ -1234,7 +1234,16 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- ``blocked`` so a cron can't spin it forever. Reset to 0 only on a
     -- successful completion — NOT on unblock (resetting on unblock is exactly
     -- the amnesia that let the loop run unbounded).
-    block_recurrences    INTEGER NOT NULL DEFAULT 0
+    block_recurrences    INTEGER NOT NULL DEFAULT 0,
+    -- Monotonic version of this task's *dependency edge set* (its rows in
+    -- ``task_links`` as a child). Bumped by the ``task_links_epoch_*``
+    -- triggers on ANY insert/delete in ``task_links`` — including direct SQL
+    -- that bypasses ``link_tasks``/``unlink_tasks`` — so no code path can
+    -- change the dependency graph without the epoch moving. ``claim_task``
+    -- and ``promote_task`` read it as the dependency validation token and
+    -- refuse with ``stale_dependency_check`` when it changed between the
+    -- validation snapshot and the write (see t_35246ebb).
+    deps_epoch           INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -2210,6 +2219,7 @@ def connect(
                     # threads from racing through the additive ALTER TABLE pass with
                     # stale PRAGMA snapshots during gateway startup.
                     conn.executescript(SCHEMA_SQL)
+                    _ensure_dependency_epoch_triggers(conn)
                     _migrate_add_optional_columns(conn)
                     _INITIALIZED_PATHS.add(resolved)
         except Exception:
@@ -2281,6 +2291,59 @@ def init_db(
     with contextlib.closing(connect(path)):
         pass
     return path
+
+
+def _ensure_dependency_epoch_triggers(conn: sqlite3.Connection) -> None:
+    """Install the ``task_links`` -> ``deps_epoch`` triggers (idempotent).
+
+    Called on EVERY initialisation path — right after ``SCHEMA_SQL`` runs and
+    from the additive migration pass — so a board can never end up with a
+    usable ``task_links`` table and no epoch trigger. The table guard keeps a
+    hand-built/partial schema (some tests build ``tasks`` alone) from aborting
+    the whole migration pass; on a normal board ``SCHEMA_SQL`` has just created
+    the table, so the triggers are always installed there.
+
+    All three row operations are covered on purpose. ``UPDATE`` is rare but it
+    re-points an edge at a different parent, which is a graph change even
+    though the row survives — without it, a direct ``UPDATE task_links`` would
+    move the graph while every epoch stayed put.
+    """
+    has_links = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_links'"
+    ).fetchone()
+    if not has_links:
+        return
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS task_links_epoch_insert "
+        "AFTER INSERT ON task_links BEGIN "
+        "  UPDATE tasks SET deps_epoch = deps_epoch + 1 WHERE id = NEW.child_id; "
+        "END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS task_links_epoch_delete "
+        "AFTER DELETE ON task_links BEGIN "
+        "  UPDATE tasks SET deps_epoch = deps_epoch + 1 WHERE id = OLD.child_id; "
+        "END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS task_links_epoch_update "
+        "AFTER UPDATE ON task_links BEGIN "
+        "  UPDATE tasks SET deps_epoch = deps_epoch + 1 WHERE id = OLD.child_id; "
+        "  UPDATE tasks SET deps_epoch = deps_epoch + 1 "
+        "    WHERE id = NEW.child_id AND NEW.child_id <> OLD.child_id; "
+        "END"
+    )
+    # Deleting a task row out from under its edges would leave an edge whose
+    # parent no longer exists: the JOIN-based gate no longer sees it, so the
+    # child's gate silently disappears and no epoch moves. Cascade the links
+    # (this fires the delete trigger above) so a direct ``DELETE FROM tasks``
+    # stays a graph change like any other.
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS tasks_delete_cascade_links "
+        "AFTER DELETE ON tasks BEGIN "
+        "  DELETE FROM task_links WHERE parent_id = OLD.id OR child_id = OLD.id; "
+        "END"
+    )
 
 
 def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
@@ -2426,6 +2489,38 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
             "block_recurrences",
             "block_recurrences INTEGER NOT NULL DEFAULT 0",
         )
+
+    if "deps_epoch" not in cols:
+        # Monotonic dependency-set version (see SCHEMA_SQL comment). Legacy
+        # rows are seeded from their existing edge count so a migrated board's
+        # epoch actually describes the edge set it starts from; from here on
+        # every task_links write bumps the child's epoch through the triggers.
+        _add_column_if_missing(
+            conn,
+            "tasks",
+            "deps_epoch",
+            "deps_epoch INTEGER NOT NULL DEFAULT 0",
+        )
+        has_links_for_seed = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_links'"
+        ).fetchone()
+        if has_links_for_seed:
+            # Only on the migration that adds the column — re-running it on an
+            # already-migrated board would reset epochs and break monotonicity.
+            conn.execute(
+                "UPDATE tasks SET deps_epoch = ("
+                "  SELECT COUNT(*) FROM task_links WHERE child_id = tasks.id"
+                ")"
+            )
+
+    # Epoch triggers: the ONLY way to move the dependency graph is to write
+    # ``task_links``, so the epoch is maintained there and not in
+    # ``link_tasks``/``unlink_tasks``. That makes the invariant hold for every
+    # writer — CLI, dashboard HTTP, MCP tools, future callers, and direct SQL
+    # (a migration or a repair script). ``INSERT``/``DELETE``/``UPDATE`` are all
+    # covered: an UPDATE of ``parent_id`` rewrites which parent gates the child,
+    # so it is a graph change even though the row survives.
+    _ensure_dependency_epoch_triggers(conn)
 
     # Indexes over additive ``tasks`` columns must be created after the
     # columns exist. Keeping them in SCHEMA_SQL breaks legacy boards: SQLite
@@ -3431,7 +3526,70 @@ def set_model_override(
 # Links
 # ---------------------------------------------------------------------------
 
-def link_tasks(conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:
+class DependencyError(ValueError):
+    """Rejected dependency-graph mutation.
+
+    Subclasses ``ValueError`` so existing callers that catch ``ValueError``
+    (the dashboard ``add_link`` handler, CLI wrappers) keep working, while
+    still carrying a machine-readable ``code`` that every surface reports
+    identically. Parity between CLI and HTTP is a contract, not a
+    coincidence: both read ``.code`` off this exception.
+    """
+
+    code = "dependency_error"
+
+
+class UnlinkReasonRequired(DependencyError):
+    code = "reason_required"
+
+
+class UnlinkForceRequired(DependencyError):
+    code = "force_required"
+
+
+class StaleDependencyCheck(DependencyError):
+    """Dependency validation token moved between validation and write."""
+
+    code = "stale_dependency_check"
+
+
+def resolve_actor(explicit: Optional[str] = None) -> str:
+    """Return a stable actor label for graph mutations.
+
+    Order: explicit argument → ``HERMES_PROFILE`` (+ ``HERMES_SESSION_ID``
+    when the process has one) → OS user → ``"unknown"``. The label goes into
+    the ``unlinked`` event so a removed edge can always be attributed to a
+    profile/session, which is what the 2026-12-02 incident lacked.
+    """
+    if explicit is not None and explicit.strip():
+        return explicit.strip()
+    profile = (os.environ.get("HERMES_PROFILE") or "").strip()
+    session = (os.environ.get("HERMES_SESSION_ID") or "").strip()
+    user = (os.environ.get("USER") or os.environ.get("USERNAME") or "").strip()
+    base = profile or user or "unknown"
+    if session:
+        return f"{base}@session:{session}"
+    return base
+
+
+def dependency_epoch(conn: sqlite3.Connection, task_id: str) -> Optional[int]:
+    """Return the task's current ``deps_epoch`` (``None`` if it doesn't exist)."""
+    row = conn.execute(
+        "SELECT deps_epoch FROM tasks WHERE id = ?", (task_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return int(row["deps_epoch"] or 0)
+
+
+def link_tasks(
+    conn: sqlite3.Connection,
+    parent_id: str,
+    child_id: str,
+    *,
+    actor: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> None:
     if parent_id == child_id:
         raise ValueError("a task cannot depend on itself")
     with write_txn(conn):
@@ -3455,10 +3613,11 @@ def link_tasks(conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:
                 "UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'ready'",
                 (child_id,),
             )
-        _append_event(
-            conn, child_id, "linked",
-            {"parent": parent_id, "child": child_id},
-        )
+        payload: dict[str, Any] = {"parent": parent_id, "child": child_id}
+        if actor is not None or reason is not None:
+            payload["actor"] = resolve_actor(actor)
+            payload["reason"] = (reason or "").strip() or None
+        _append_event(conn, child_id, "linked", payload)
         _inherit_notify_subs(conn, child_id, (parent_id,))
 
 
@@ -3485,8 +3644,74 @@ def _would_cycle(conn: sqlite3.Connection, parent_id: str, child_id: str) -> boo
     return False
 
 
-def unlink_tasks(conn: sqlite3.Connection, parent_id: str, child_id: str) -> bool:
+TERMINAL_PARENT_STATUSES = ("done", "archived")
+
+
+def unlink_tasks(
+    conn: sqlite3.Connection,
+    parent_id: str,
+    child_id: str,
+    *,
+    reason: Optional[str] = None,
+    actor: Optional[str] = None,
+    force: bool = False,
+) -> bool:
+    """Remove a ``parent_id -> child_id`` dependency edge — with a trail.
+
+    Contract (t_35246ebb, decision t_6eb59285):
+
+    * ``reason`` is **mandatory**. An unlink without a reason is refused with
+      :class:`UnlinkReasonRequired` (code ``reason_required``). The measured
+      incident was an edge removed four seconds before a promotion, with no
+      actor and no reason — nothing in the board explained it afterwards.
+    * Removing an edge whose parent is not terminal (``done``/``archived``)
+      **loses a real gate**, so it requires ``force=True`` *and* a reason.
+      Refused with :class:`UnlinkForceRequired` (code ``force_required``).
+    * The ``unlinked`` event carries ``actor``, ``reason``, ``force`` and the
+      parent status at removal time, so the delivery-package report can render
+      an anomaly line from the event stream alone (rendering lives in
+      ``t_f7c6d8b0``; this function only guarantees the data exists).
+    * The child's ``deps_epoch`` is bumped by the ``task_links_epoch_delete``
+      trigger inside the same transaction, so a concurrent
+      ``claim_task``/``promote_task`` that validated against the old edge set
+      is refused with ``stale_dependency_check`` instead of running.
+
+    Returns ``True`` when a row was removed, ``False`` when no such edge
+    existed. Refusals raise — they never return a silent ``False`` that a
+    caller could mistake for "already gone".
+    """
+    reason_text = (reason or "").strip()
+    if not reason_text:
+        raise UnlinkReasonRequired(
+            "unlink requires a non-empty reason (pass --reason on the CLI, "
+            "or ?reason= on the dashboard API)"
+        )
+    actor_id = resolve_actor(actor)
     with write_txn(conn):
+        exists = conn.execute(
+            "SELECT 1 FROM task_links WHERE parent_id = ? AND child_id = ?",
+            (parent_id, child_id),
+        ).fetchone()
+        if not exists:
+            return False
+        parent_row = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?", (parent_id,)
+        ).fetchone()
+        parent_status = parent_row["status"] if parent_row else None
+        # An edge whose parent row is gone is an orphan, not a live gate: there
+        # is nothing left to wait for, so cleanup takes a reason but not force.
+        parent_missing = parent_row is None
+        if (
+            not parent_missing
+            and parent_status not in TERMINAL_PARENT_STATUSES
+            and not force
+        ):
+            raise UnlinkForceRequired(
+                f"parent {parent_id} is {parent_status!r}, not terminal; "
+                f"removing this edge drops a live dependency gate — pass "
+                f"force=True (CLI: --force, API: ?force=true) with a reason"
+            )
+        epoch_before = dependency_epoch(conn, child_id)
         cur = conn.execute(
             "DELETE FROM task_links WHERE parent_id = ? AND child_id = ?",
             (parent_id, child_id),
@@ -3494,7 +3719,17 @@ def unlink_tasks(conn: sqlite3.Connection, parent_id: str, child_id: str) -> boo
         if cur.rowcount:
             _append_event(
                 conn, child_id, "unlinked",
-                {"parent": parent_id, "child": child_id},
+                {
+                    "parent": parent_id,
+                    "child": child_id,
+                    "actor": actor_id,
+                    "reason": reason_text,
+                    "force": bool(force),
+                    "parent_status": parent_status,
+                    "parent_missing": parent_missing,
+                    "deps_epoch_before": epoch_before,
+                    "deps_epoch_after": dependency_epoch(conn, child_id),
+                },
             )
         removed = cur.rowcount > 0
     if removed:
@@ -3504,6 +3739,7 @@ def unlink_tasks(conn: sqlite3.Connection, parent_id: str, child_id: str) -> boo
         # next dispatcher tick or a manual `hermes kanban recompute` (issue #22459).
         recompute_ready(conn)
     return removed
+
 
 
 def parent_ids(conn: sqlite3.Connection, task_id: str) -> list[str]:
@@ -4074,12 +4310,13 @@ def recompute_ready(
     promoted = 0
     with write_txn(conn):
         todo_rows = conn.execute(
-            "SELECT id, status, consecutive_failures, max_retries "
+            "SELECT id, status, consecutive_failures, max_retries, deps_epoch "
             "FROM tasks WHERE status IN ('todo', 'blocked')"
         ).fetchall()
         for row in todo_rows:
             task_id = row["id"]
             cur_status = row["status"]
+            epoch = int(row["deps_epoch"] or 0)
             if cur_status == "blocked" and _has_sticky_block(conn, task_id):
                 # Worker / operator asked for human review — do not
                 # silently auto-recover.  ``unblock_task`` is the only
@@ -4110,17 +4347,24 @@ def recompute_ready(
                     )
                     if failures >= effective_limit:
                         continue
-                    conn.execute(
+                    cur = conn.execute(
                         "UPDATE tasks SET status = 'ready' "
-                        "WHERE id = ? AND status = 'blocked'",
-                        (task_id,),
+                        "WHERE id = ? AND status = 'blocked' AND deps_epoch = ?",
+                        (task_id, epoch),
                     )
                 else:
-                    conn.execute(
-                        "UPDATE tasks SET status = 'ready' WHERE id = ? AND status = 'todo'",
-                        (task_id,),
+                    cur = conn.execute(
+                        "UPDATE tasks SET status = 'ready' "
+                        "WHERE id = ? AND status = 'todo' AND deps_epoch = ?",
+                        (task_id, epoch),
                     )
-                _append_event(conn, task_id, "promoted", None)
+                if cur.rowcount != 1:
+                    # The edge set moved between the parent read and the write.
+                    # The next tick re-evaluates against the new graph.
+                    continue
+                _append_event(
+                    conn, task_id, "promoted", {"deps_epoch": epoch},
+                )
                 promoted += 1
     return promoted
 
@@ -4135,16 +4379,64 @@ def claim_task(
     *,
     ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,
+    expected_deps_epoch: Optional[int] = None,
+    reject_info: Optional[dict] = None,
+    before_commit: Optional[Callable[[sqlite3.Connection], None]] = None,
 ) -> Optional[Task]:
     """Atomically transition ``ready -> running``.
 
     Returns the claimed ``Task`` on success, ``None`` if the task was
     already claimed (or is not in ``ready`` status).
+
+    Dependency gate (t_35246ebb): the parent-status check, the
+    ``deps_epoch`` snapshot and the ``ready -> running`` CAS all happen in
+    ONE ``BEGIN IMMEDIATE`` transaction, and the CAS itself is conditioned
+    on the epoch it validated. Consequences:
+
+    * A concurrent ``unlink_tasks``/``link_tasks`` (or any direct
+      ``task_links`` write) cannot slip between validation and the CAS:
+      SQLite serialises writers, and if the edge set moved anyway the CAS
+      affects zero rows.
+    * ``expected_deps_epoch`` lets the caller pin the epoch it *decided* on
+      (``dispatch_once`` reads it when it lists ready rows). If the graph
+      moved between that read and this claim, the claim is refused with
+      ``stale_dependency_check`` instead of running a task whose gate was
+      removed a moment earlier — the exact shape of the 2026-12-02
+      incident (edge removed 4 s before the promotion).
+    * ``reject_info`` is an out-parameter the caller may pass to learn the
+      machine-readable rejection code (``stale_dependency_check``,
+      ``parents_not_done``); it is filled only on rejection.
+    * ``before_commit`` is a test seam: it runs inside the transaction,
+      after validation and before the guarded CAS, so a test can mutate the
+      graph or a parent status in that window and prove the guard fires.
     """
+    def _reject(code: str, **extra) -> None:
+        payload = {"reason": code}
+        payload.update(extra)
+        _append_event(conn, task_id, "claim_rejected", payload)
+        if reject_info is not None:
+            reject_info.clear()
+            reject_info.update({"code": code, **extra})
+
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
+        head = conn.execute(
+            "SELECT deps_epoch FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if head is None:
+            _reject("no_such_task")
+            return None
+        epoch = int(head["deps_epoch"] or 0)
+        if expected_deps_epoch is not None and int(expected_deps_epoch) != epoch:
+            _reject(
+                "stale_dependency_check",
+                expected_deps_epoch=int(expected_deps_epoch),
+                actual_deps_epoch=epoch,
+                stage="before_validation",
+            )
+            return None
         # Structural invariant: never transition ready -> running while any
         # parent is not yet 'done'. This is the single enforcement point
         # regardless of which writer (create_task, link_tasks, unblock_task,
@@ -4165,10 +4457,7 @@ def claim_task(
                 "WHERE id = ? AND status = 'ready'",
                 (task_id,),
             )
-            _append_event(
-                conn, task_id, "claim_rejected",
-                {"reason": "parents_not_done"},
-            )
+            _reject("parents_not_done")
             return None
         # Defensive: if a prior run somehow leaked (invariant violation from
         # an unknown code path), close it as 'reclaimed' so we don't strand
@@ -4190,6 +4479,50 @@ def claim_task(
                 """,
                 (now, int(stale["current_run_id"])),
             )
+        if before_commit is not None:
+            before_commit(conn)
+            # Re-validate AFTER the seam: everything validated above must
+            # still hold, or the claim is refused. The CAS below also pins
+            # the epoch, so this is the explicit, reportable half of the
+            # same guarantee.
+            re_head = conn.execute(
+                "SELECT status, claim_lock, deps_epoch FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            re_epoch = int(re_head["deps_epoch"] or 0) if re_head else None
+            re_undone = conn.execute(
+                "SELECT 1 FROM task_links l "
+                "JOIN tasks p ON p.id = l.parent_id "
+                "WHERE l.child_id = ? AND p.status NOT IN ('done', 'archived') "
+                "LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            if (
+                re_head is None
+                or re_head["status"] != "ready"
+                or re_head["claim_lock"] is not None
+                or re_epoch != epoch
+                or re_undone
+            ):
+                # Name the cause. ``stale_dependency_check`` is reserved for
+                # "the dependency state this claim validated moved" — either the
+                # edge set (epoch) or a parent's terminality. A plain task-status
+                # change with an unchanged epoch is ``not_ready``; a competing
+                # lock is ``claimed_by_other``. Same refusal, honest diagnosis.
+                if re_head is None:
+                    _reject("no_such_task")
+                elif re_epoch != epoch or re_undone:
+                    _reject(
+                        "stale_dependency_check",
+                        expected_deps_epoch=epoch,
+                        actual_deps_epoch=re_epoch,
+                        stage="after_validation",
+                    )
+                elif re_head["claim_lock"] is not None:
+                    _reject("claimed_by_other", claim_lock=re_head["claim_lock"])
+                else:
+                    _reject("not_ready", status=re_head["status"])
+                return None
         cur = conn.execute(
             """
             UPDATE tasks
@@ -4200,11 +4533,49 @@ def claim_task(
              WHERE id = ?
                AND status = 'ready'
                AND claim_lock IS NULL
+               AND deps_epoch = ?
             """,
-            (lock, expires, now, task_id),
+            (lock, expires, now, task_id, epoch),
         )
         if cur.rowcount != 1:
+            # The guarded CAS lost. Distinguish the real causes instead of
+            # returning a mute None: a sibling tick claimed it (lock set), the
+            # task simply wasn't ready, or the epoch/status moved under us
+            # (stale dependency check).
+            still = conn.execute(
+                "SELECT status, claim_lock, claim_expires FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if still is None:
+                _reject("no_such_task")
+            elif still["claim_lock"] is not None:
+                # A lock that is already past its expiry is not a competing
+                # claim — it is a lease waiting to be reclaimed/released. Say
+                # so instead of blaming an owner that is already gone.
+                expires = still["claim_expires"]
+                if expires is not None and int(expires) <= now:
+                    _reject(
+                        "stale_claim_lock",
+                        claim_lock=still["claim_lock"],
+                        claim_expires=int(expires),
+                    )
+                else:
+                    _reject(
+                        "claimed_by_other",
+                        claim_lock=still["claim_lock"],
+                        claim_expires=(int(expires) if expires is not None else None),
+                    )
+            elif still["status"] != "ready":
+                _reject("not_ready", status=still["status"])
+            else:
+                _reject(
+                    "stale_dependency_check",
+                    expected_deps_epoch=epoch,
+                    actual_deps_epoch=dependency_epoch(conn, task_id),
+                    stage="cas",
+                )
             return None
+
         # Look up the current task row so we can populate the run with
         # its assignee / step / runtime cap.
         trow = conn.execute(
@@ -4237,7 +4608,8 @@ def claim_task(
         )
         _append_event(
             conn, task_id, "claimed",
-            {"lock": lock, "expires": expires, "run_id": run_id},
+            {"lock": lock, "expires": expires, "run_id": run_id,
+             "deps_epoch": epoch},
             run_id=run_id,
         )
         claimed = get_task(conn, task_id)
@@ -5742,6 +6114,8 @@ def promote_task(
     reason: Optional[str] = None,
     force: bool = False,
     dry_run: bool = False,
+    expected_deps_epoch: Optional[int] = None,
+    before_commit: Optional[Callable[[sqlite3.Connection], None]] = None,
 ) -> tuple[bool, Optional[str]]:
     """Manually promote a `todo` or `blocked` task to `ready`.
 
@@ -5752,56 +6126,174 @@ def promote_task(
     assignee or claim state. Returns ``(True, None)`` on success and
     ``(False, reason)`` if refused. ``dry_run=True`` validates the
     promotion would succeed without mutating state.
+
+    Dependency gate (t_35246ebb): validation, the ``deps_epoch`` pin and
+    the ``todo/blocked -> ready`` CAS run in ONE ``BEGIN IMMEDIATE``
+    transaction (previously validation ran outside it — a parent could go
+    back to non-terminal in the gap and the child was promoted anyway).
+    A moved epoch or a parent that stopped being terminal between
+    validation and write is refused with ``stale_dependency_check`` in the
+    returned reason and recorded as a ``promote_rejected`` event.
+    ``before_commit`` is the test seam that opens that window on purpose.
+
+    ``force`` means "I have seen the unsatisfied parents and I override
+    them": the blockers that existed at validation are approved. A blocker
+    that *appears* inside the window (a parent that was done and went back
+    to running) was never approved, so it is still refused as
+    ``stale_dependency_check``. ``dry_run`` honours ``expected_deps_epoch``
+    as well — an advisory check against a stale graph is not advice.
     """
-    row = conn.execute(
-        "SELECT status FROM tasks WHERE id = ?", (task_id,)
-    ).fetchone()
-    if row is None:
-        return False, f"task {task_id} not found"
-
-    cur_status = row["status"]
-    if cur_status not in ("todo", "blocked"):
-        return False, (
-            f"task {task_id} is {cur_status!r}; promote only applies to "
-            f"'todo' or 'blocked'"
-        )
-
-    if not force:
-        parents = conn.execute(
-            "SELECT t.id, t.status FROM tasks t "
-            "JOIN task_links l ON l.parent_id = t.id "
-            "WHERE l.child_id = ?",
-            (task_id,),
-        ).fetchall()
-        unsatisfied = [
-            p["id"] for p in parents
-            if p["status"] not in ("done", "archived")
-        ]
-        if unsatisfied:
-            return False, (
-                f"unsatisfied parent dependencies: "
-                f"{', '.join(unsatisfied)} (use --force to override)"
-            )
-
     if dry_run:
+        row = conn.execute(
+            "SELECT status, deps_epoch FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if row is None:
+            return False, f"task {task_id} not found"
+        cur_status = row["status"]
+        if cur_status not in ("todo", "blocked"):
+            return False, (
+                f"task {task_id} is {cur_status!r}; promote only applies to "
+                f"'todo' or 'blocked'"
+            )
+        epoch = int(row["deps_epoch"] or 0)
+        if expected_deps_epoch is not None and int(expected_deps_epoch) != epoch:
+            return False, (
+                "stale_dependency_check: dependency set moved before the dry run "
+                f"(epoch {expected_deps_epoch} -> {epoch})"
+            )
+        if not force:
+            parents = conn.execute(
+                "SELECT t.id, t.status FROM tasks t "
+                "JOIN task_links l ON l.parent_id = t.id "
+                "WHERE l.child_id = ?",
+                (task_id,),
+            ).fetchall()
+            unsatisfied = [
+                p["id"] for p in parents
+                if p["status"] not in ("done", "archived")
+            ]
+            if unsatisfied:
+                return False, (
+                    f"unsatisfied parent dependencies: "
+                    f"{', '.join(unsatisfied)} (use --force to override)"
+                )
         return True, None
 
+    def _stale(epoch: int, actual: Optional[int], stage: str) -> tuple[bool, Optional[str]]:
+        try:
+            _append_event(
+                conn, task_id, "promote_rejected",
+                {
+                    "reason": "stale_dependency_check",
+                    "expected_deps_epoch": epoch,
+                    "actual_deps_epoch": actual,
+                    "stage": stage,
+                },
+            )
+        except Exception:
+            # The refusal is authoritative; a failed audit write must not turn
+            # it into an exception (that would let a caller retry until the
+            # window closes). It must not disappear either — log it.
+            _log.exception(
+                "kanban: could not record promote_rejected for %s (%s)",
+                task_id, stage,
+            )
+        return False, (
+            "stale_dependency_check: dependency set or parent status changed "
+            f"between validation and promotion (epoch {epoch} -> {actual})"
+        )
+
     with write_txn(conn):
+        row = conn.execute(
+            "SELECT status, deps_epoch FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if row is None:
+            return False, f"task {task_id} not found"
+
+        cur_status = row["status"]
+        if cur_status not in ("todo", "blocked"):
+            return False, (
+                f"task {task_id} is {cur_status!r}; promote only applies to "
+                f"'todo' or 'blocked'"
+            )
+
+        epoch = int(row["deps_epoch"] or 0)
+        if expected_deps_epoch is not None and int(expected_deps_epoch) != epoch:
+            return _stale(int(expected_deps_epoch), epoch, "before_validation")
+
+        unsatisfied_before: set[str] = set()
+        if not force:
+            parents = conn.execute(
+                "SELECT t.id, t.status FROM tasks t "
+                "JOIN task_links l ON l.parent_id = t.id "
+                "WHERE l.child_id = ?",
+                (task_id,),
+            ).fetchall()
+            unsatisfied_before = {
+                p["id"] for p in parents
+                if p["status"] not in ("done", "archived")
+            }
+            if unsatisfied_before:
+                return False, (
+                    f"unsatisfied parent dependencies: "
+                    f"{', '.join(sorted(unsatisfied_before))} "
+                    f"(use --force to override)"
+                )
+
+        if before_commit is not None:
+            before_commit(conn)
+            re_row = conn.execute(
+                "SELECT status, deps_epoch FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            re_epoch = int(re_row["deps_epoch"] or 0) if re_row else None
+            re_undone = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT t.id FROM task_links l "
+                    "JOIN tasks t ON t.id = l.parent_id "
+                    "WHERE l.child_id = ? AND t.status NOT IN ('done', 'archived')",
+                    (task_id,),
+                ).fetchall()
+            }
+            # With force=True the caller has explicitly approved the blockers it
+            # saw at validation time. New blockers that appeared inside the
+            # window were never approved, so they are still a stale check.
+            new_blockers = re_undone - unsatisfied_before
+            if (
+                re_row is None
+                or re_row["status"] not in ("todo", "blocked")
+                or re_epoch != epoch
+                or new_blockers
+            ):
+                return _stale(epoch, re_epoch, "after_validation")
+
         upd = conn.execute(
             "UPDATE tasks SET status = 'ready' "
-            "WHERE id = ? AND status IN ('todo', 'blocked')",
-            (task_id,),
+            "WHERE id = ? AND status IN ('todo', 'blocked') AND deps_epoch = ?",
+            (task_id, epoch),
         )
         if upd.rowcount != 1:
+            still = conn.execute(
+                "SELECT status, deps_epoch FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            still_epoch = int(still["deps_epoch"] or 0) if still else None
+            if still_epoch != epoch:
+                return _stale(epoch, still_epoch, "cas")
             return False, f"task {task_id} status changed during promotion"
         _append_event(
             conn,
             task_id,
             "promoted_manual",
-            {"actor": actor, "reason": reason, "forced": force},
+            {
+                "actor": actor,
+                "reason": reason,
+                "forced": force,
+                "deps_epoch": epoch,
+            },
         )
 
     return True, None
+
 
 
 def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -8264,7 +8756,7 @@ def _dispatch_once_locked(
         )
 
     ready_rows = conn.execute(
-        "SELECT id, assignee FROM tasks "
+        "SELECT id, assignee, deps_epoch FROM tasks "
         "WHERE status = 'ready' AND claim_lock IS NULL "
         "ORDER BY priority DESC, created_at ASC"
     ).fetchall()
@@ -8434,7 +8926,17 @@ def _dispatch_once_locked(
                     _per_profile_running.get(row_assignee, 0) + 1
                 )
             continue
-        claimed = claim_task(conn, row["id"], ttl_seconds=ttl_seconds)
+        # Pin the dependency epoch this tick listed the task with. If the
+        # dependency graph moves between this read and the claim (a link or a
+        # forced unlink landing in the gap — the 2026-12-02 incident), the
+        # claim is refused with ``stale_dependency_check`` and the tick skips
+        # the task instead of spawning a worker against a gate that moved.
+        claimed = claim_task(
+            conn,
+            row["id"],
+            ttl_seconds=ttl_seconds,
+            expected_deps_epoch=row["deps_epoch"],
+        )
         if claimed is None:
             continue
         try:

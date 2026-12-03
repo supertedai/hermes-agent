@@ -1170,13 +1170,63 @@ def add_link(payload: LinkBody, board: Optional[str] = Query(None)):
 def delete_link(
     parent_id: str = Query(...),
     child_id: str = Query(...),
+    reason: Optional[str] = Query(
+        None,
+        description="Why the edge is removed. Required — the same contract "
+                    "the CLI enforces with --reason.",
+    ),
+    actor: Optional[str] = Query(
+        None,
+        description="Actor label recorded on the unlinked event "
+                    "(default: request-less profile/session resolution).",
+    ),
+    force: bool = Query(
+        False,
+        description="Required to remove an edge whose parent is not "
+                    "done/archived (drops a live dependency gate).",
+    ),
     board: Optional[str] = Query(None),
 ):
+    """Remove a dependency edge — audited, reason required, force-gated.
+
+    Error bodies mirror the CLI's refusal codes exactly (``reason_required``,
+    ``force_required``) so the same action gets the same answer whichever
+    surface issued it. See ``kanban_db.unlink_tasks`` for the contract.
+    """
     board = _resolve_board(board)
     conn = _conn(board=board)
     try:
-        ok = kanban_db.unlink_tasks(conn, parent_id, child_id)
-        return {"ok": bool(ok)}
+        ok = kanban_db.unlink_tasks(
+            conn,
+            parent_id,
+            child_id,
+            reason=reason,
+            actor=actor,
+            force=force,
+        )
+        if not ok:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "ok": False,
+                    "code": "no_such_link",
+                    "message": f"No such link: {parent_id} -> {child_id}",
+                },
+            )
+        return {
+            "ok": True,
+            "code": "unlinked",
+            "parent": parent_id,
+            "child": child_id,
+            "actor": kanban_db.resolve_actor(actor),
+            "reason": (reason or "").strip(),
+            "force": bool(force),
+        }
+    except kanban_db.DependencyError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"ok": False, "code": exc.code, "message": str(exc)},
+        )
     finally:
         conn.close()
 
