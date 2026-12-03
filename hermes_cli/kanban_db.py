@@ -6128,9 +6128,11 @@ def audit_body_revisions(
     ``hash_mismatches`` / ``block_mismatches`` are the seq numbers whose stored
     reference does not match the body in the same row — the signature of a row
     inserted around the kernel. ``live_body_matches_latest`` is False when
-    ``tasks.body`` has been changed without a revision; that is a divergence,
-    not automatically an attack (a pre-feature task starts there), which is why
-    it is reported as its own flag instead of folded into the mismatches.
+    ``tasks.body`` has been changed without a revision, **and** for a task that
+    has no revision rows at all (the pre-feature state); ``intact`` speaks about
+    the stored rows, while that flag speaks about whether the live body is
+    anchored to one. Neither is folded into the other: an operator needs both
+    answers to tell "old board" from "someone edited around the kernel".
     """
     revisions = list_body_revisions(conn, task_id)
     row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()

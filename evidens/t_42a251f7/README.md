@@ -212,3 +212,12 @@ nye testfila mot 99cacb079e: 9 passed, 8 failed (5 egenskapsfeil + 3 nytt API)
 Se `ci-rapport.txt` (test-id-nivå) og `regresjon-99cacb079e.txt` (hvilke av de
 17 som feiler på basen, og med hvilken feil).
 
+CI på nytt head (run 47162414224) mot forrige head (run 47157580825): 33 mot 34
+feilende test-id-er, **0 nye**. Én jobbfeil var min egen: `ruff check .` felte
+`evidens/t_42a251f7/repro_referanseflytting.py` for `read_text()` uten
+`encoding=`. Rettet i oppfølgingscommit; `ruff check .` er grønn lokalt.
+`infographic-check` og `Windows footguns` feiler på begge heads — eksisterende
+gjelds to filer (`hermes_cli/web_server.py:4754`,
+`hermes_cli/dashboard_auth/user_store.py:129`).
+
+

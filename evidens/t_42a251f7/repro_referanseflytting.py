@@ -153,7 +153,7 @@ attempt(
 # ---------------------------------------------------------------------------
 def shipped_ddl() -> str:
     """The five statements in SCHEMA_SQL that belong to task_body_revisions."""
-    src = pathlib.Path("hermes_cli/kanban_db.py").read_text()
+    src = pathlib.Path("hermes_cli/kanban_db.py").read_text(encoding="utf-8")
     pieces: list[str] = []
 
     start = src.index("CREATE TABLE IF NOT EXISTS task_body_revisions")

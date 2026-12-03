@@ -1,4 +1,6 @@
-$ /home/morten/.hermes/hermes-agent/venv/bin/python evidens/t_42a251f7/repro_referanseflytting.py   (HEAD 59bad1c542 + this working tree)
+# repro_referanseflytting.py kjørt i dette treet på HEAD 2377d2a885
+# (DDL-en den måler er uendret fra 9203226123; mellom dem er bare en docstring)
+$ /home/morten/.hermes/hermes-agent/venv/bin/python evidens/t_42a251f7/repro_referanseflytting.py
 recursive_triggers default: 0
 A  UPDATE sha256/blocks: REFUSED -> IntegrityError: task_body_revisions is append-only
 B  INSERT OR REPLACE by UNIQUE(task_id,seq), auto id: ALLOWED -> [{'id': 2, 'seq': 1, 'body': 'FORGED', 'sha256': 'FORGED_HASH'}]
