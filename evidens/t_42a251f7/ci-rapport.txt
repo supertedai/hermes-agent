@@ -64,7 +64,8 @@ slices-identitet er ikke stabil. Sammenligningen under er derfor gjort på
 test-id-nivå mellom to CI-kjøringer av samme gren:
 
   forrige head 59bad1c542  (run 47157580825): 34 feilende/error-test-id-er
-  nytt head     9203226123 (run 47162414224): 33 feilende/error-test-id-er
+  nytt head     04fe6f86cd (run 47164575310): 33 feilende/error-test-id-er
+  (mellomhead 9203226123, run 47162414224: 33 — samme mengde)
 
   nye test-id-er på nytt head : 0
   borte på nytt head          : tests/hermes_cli/test_config_read_guard.py::
@@ -76,20 +77,25 @@ test-id-nivå mellom to CI-kjøringer av samme gren:
 Jobbnivå, for fullstendighet — IKKE grunnlaget for dommen (jobb-/slice-navn er
 ikke stabile, jf. kravet):
 
-  sjekk                         59bad1c542   9203226123   vurdering
-  infographic-check             failure      failure      eksisterende gjeld
-  Windows footguns (blocking)   failure      failure      eksisterende gjeld
-  ruff enforcement (blocking)   success      FAILURE      NY — min evidensfil
+  sjekk                         59bad1c542   9203226123   04fe6f86cd   vurdering
+  infographic-check             failure      failure      failure      eksisterende gjeld
+  Windows footguns (blocking)   failure      failure      failure      eksisterende gjeld
+  ruff enforcement (blocking)   success      FAILURE      success      var min, rettet
 
-Ruff-feilen var ekte og min: `evidens/t_42a251f7/repro_referanseflytting.py`
-kalte `Path.read_text()` uten `encoding=`. Rettet til `encoding="utf-8"` i
-oppfølgingscommit etter 9203226123; `ruff check .` er grønn lokalt etter
-rettelsen. `check-windows-footguns.py --all` finner da bare de to eksisterende
-treffene — `hermes_cli/web_server.py:4754` og
-`hermes_cli/dashboard_auth/user_store.py:129` — som også feilet på 59bad1c542,
-altså ikke denne endringens.
+Ruff-feilen på 9203226123 var ekte og min: `evidens/t_42a251f7/
+repro_referanseflytting.py` kalte `Path.read_text()` uten `encoding=`.
+Rettet til `encoding="utf-8"` i oppfølgingscommiten; på 04fe6f86cd er jobben
+grønn (målt, ikke antatt). Footgun-jobben på 04fe6f86cd finner fortsatt bare de
+to eksisterende treffene — `hermes_cli/web_server.py:4754` og
+`hermes_cli/dashboard_auth/user_store.py:129` — og ingenting i denne grenens
+filer (`✗ 2 Windows footgun(s) found across 911 file(s)`).
 
 Merk: `no checks reported` på grenen betyr ikke at CI er grønn; det betyr at
 API-et ikke fant kjøringer for den ref-en i det kallet. Kjøringene over ble
 funnet med `gh run list --branch wt/t_42a251f7`.
+
+CI er fortsatt RØD på denne grenen, og det er ikke skjult: 33 test-id-er,
+infographic-check og footguns feiler — alle tre målt identisk på 59bad1c542
+(unntatt test-id-mengden, som gikk fra 34 til 33). Ingenting av det er denne
+endringens.
 
