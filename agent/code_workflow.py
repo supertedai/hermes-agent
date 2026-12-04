@@ -1564,7 +1564,7 @@ class GovernedCodeRunner:
                                 diff_text: str) -> "SecondOpinionOutcome":
         """Kall vurdereren. Klienten importeres SENT og feiler lukket.
 
-        Sen import fordi `second_opinion_client` drar inn `anthropic`, og dette
+        Sen import fordi `second_opinion_client` gjoer nettverkskall, og dette
         modulet er dokumentert sideeffektfritt -- men merk at et importbrudd
         gir `UNAVAILABLE` (som BLOKKERER), ikke et hopp over steget.
         """
