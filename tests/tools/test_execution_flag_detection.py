@@ -10,6 +10,58 @@ import pytest
 
 from tools.approval import detect_dangerous_command, detect_hardline_command
 
+#: The approval detector models GNU coreutils' sort grammar, where a separated
+#: `--compress-program -prog` value is taken verbatim and EXECUTED. Ubuntu 26.04
+#: (the CI runner image) ships uutils' sort as `/usr/bin/sort`; it rejects that
+#: form ("unexpected argument '-p'") and runs nothing, while GNU sort stays
+#: installed as `gnusort` (measured 2026-12-04, GNU coreutils 9.7). macOS ships
+#: Apple's sort. Pinning GNU grammar against a non-GNU binary measures the wrong
+#: program, so these tests resolve a GNU sort or skip and say why.
+#:
+#: In CI a missing GNU sort FAILS instead of skipping. A non-GNU sort turning
+#: this test red is how the runner-image change was found; a skip in the one
+#: environment the claim is measured in would make the next such change silent.
+#: (Detector gaps found while fixing this — `gnusort` is not treated as `sort`,
+#: and abbreviated long options like `--compress=` are not matched — are on
+#: card t_ffe25a42.)
+_GNU_CANDIDATES = {"sort": ("sort", "gnusort")}
+
+
+def _resolve_tool(tool):
+    """(executable, skip_reason). Tools with a GNU grammar resolve to a GNU
+    build; any other tool resolves to whatever is on PATH."""
+    candidates = _GNU_CANDIDATES.get(tool)
+    if candidates is None:
+        return (tool, None) if shutil.which(tool) else (None, f"{tool} is not installed")
+    for name in candidates:
+        if shutil.which(name) is None:
+            continue
+        try:
+            version = subprocess.run([name, "--version"], text=True,
+                                     capture_output=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        first_line = version.splitlines()[0] if version else ""
+        if "(GNU coreutils)" in first_line:
+            return name, None
+    return None, f"no GNU coreutils {tool} found (tried {', '.join(candidates)})"
+
+
+def _in_ci():
+    return any(os.environ.get(var, "").lower() in ("1", "true")
+               for var in ("CI", "GITHUB_ACTIONS"))
+
+
+def _require_tool(tool):
+    """The executable to run, or skip — but in CI, a GNU-grammar tool that does
+    not resolve is a failure, not a skip."""
+    executable, reason = _resolve_tool(tool)
+    if executable is None:
+        if tool in _GNU_CANDIDATES and _in_ci():
+            pytest.fail(f"{reason}; CI must measure the GNU grammar the detector models")
+        pytest.skip(reason)
+    return executable
+
 
 @pytest.mark.parametrize(
     ("argv", "stdin", "expected_returncode", "expected_output"),
@@ -23,8 +75,7 @@ def test_real_read_tool_binaries_confirm_option_ownership(
     argv, stdin, expected_returncode, expected_output
 ):
     """Pin the CLI grammar that the approval detector models."""
-    if shutil.which(argv[0]) is None:
-        pytest.skip(f"{argv[0]} is not installed")
+    argv = [_require_tool(argv[0]), *argv[1:]]
 
     completed = subprocess.run(argv, input=stdin, text=True, capture_output=True)
 
@@ -47,8 +98,9 @@ def test_real_binaries_execute_leading_dash_program_payload(
     tmp_path, tool, args, stdin, needs_tty
 ):
     """A PATH marker proves these binaries do not reparse '-program' as an option."""
-    if shutil.which(tool) is None or (needs_tty and shutil.which("script") is None):
-        pytest.skip(f"{tool} or script is not installed")
+    executable = _require_tool(tool)
+    if needs_tty and shutil.which("script") is None:
+        pytest.skip("script is not installed")
 
     marker = tmp_path / "executed"
     payload = tmp_path / "-payload-marker"
@@ -68,7 +120,7 @@ def test_real_binaries_execute_leading_dash_program_payload(
         "MARKER": str(marker),
         "TERM": "xterm",
     }
-    argv = [tool, *resolved_args]
+    argv = [executable, *resolved_args]
     if needs_tty:
         argv = ["script", "-qec", shlex.join(argv), "/dev/null"]
 
