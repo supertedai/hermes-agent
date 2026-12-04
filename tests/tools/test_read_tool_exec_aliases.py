@@ -30,6 +30,12 @@ from tools.approval import detect_dangerous_command, detect_hardline_command
         "coreutils --coreutils-prog=sort --compress-program=sh names.txt",
         "coreutils --coreutils-prog=sort --com=sh names.txt",
         "coreutils --coreutils-prog-shebang=sort script.sh --compress-program=sh names.txt",
+        # An owning option or `--` in the SCRIPT slot must not swallow the flag:
+        # GNU makes SCRIPT the utility's argv[0], never an option.
+        "coreutils --coreutils-prog-shebang=sort --output --compress-program=sh names.txt",
+        "coreutils --coreutils-prog-shebang=sort -o --compress-program=sh names.txt",
+        "coreutils --coreutils-prog-shebang=sort -- --compress-program=sh names.txt",
+        "coreutils --coreutils-prog-shebang=man -P --pager=sh ls",
         # Abbreviated long options (getopt_long / argp prefixes).
         "sort --compress=sh names.txt",
         "sort --com=sh names.txt",
@@ -99,8 +105,8 @@ def test_malformed_alias_or_multicall_command_fails_closed(command):
 
 
 def test_gnu_shebang_multicall_scans_script_operand_conservatively():
-    # GNU skips the SCRIPT word after --coreutils-prog-shebang=; we scan it,
-    # so a look-alike script name over-flags rather than hiding anything.
+    # Both readings (with and without SCRIPT) are scanned, so a look-alike
+    # script name over-flags rather than hiding anything.
     assert detect_dangerous_command(
         "coreutils --coreutils-prog-shebang=sort --compress-program=x.sh names.txt")[0]
 
@@ -126,6 +132,7 @@ def test_ripgrep_is_not_treated_as_abbreviating():
         "coreutils sort --compress='rm -rf /' names.txt",
         "sort --com='rm -rf /' names.txt",
         "coreutils --coreutils-prog=sort --compress-program='rm -rf /' names.txt",
+        "coreutils --coreutils-prog-shebang=sort -- --compress-program='rm -rf /' names.txt",
     ],
 )
 def test_alias_and_abbreviation_payloads_reach_hardline_floor(command):

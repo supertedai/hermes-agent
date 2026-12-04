@@ -1136,23 +1136,28 @@ _READ_TOOL_ALIASES = {"gnusort": "sort", "gsort": "sort"}
 # (uutils, measured 2026-12-04). GNU coreutils built as a single binary
 # (`--enable-single-binary`) names the utility in an option instead —
 # `coreutils --coreutils-prog=sort ...` and
-# `coreutils --coreutils-prog-shebang=sort SCRIPT ...`. Only the option word is
-# skipped in both: the shebang form's SCRIPT operand is scanned too, so a wrong
-# reading of how many words the binary consumes can over-flag, never hide.
+# `coreutils --coreutils-prog-shebang=sort SCRIPT ...`. The shebang form makes
+# SCRIPT the utility's argv[0], so it is never an option — but scanning only
+# without it would trust our reading of coreutils.c, and scanning only WITH it
+# lets an owning option in the SCRIPT slot (`-o`, `--`) swallow the real flag.
+# Both readings are scanned and either finding counts: that can only over-flag.
 _READ_TOOL_MULTICALL = frozenset({"coreutils"})
-_GNU_MULTICALL_PROG_OPTIONS = ("--coreutils-prog-shebang=", "--coreutils-prog=")
+_GNU_MULTICALL_PROG = "--coreutils-prog="
+_GNU_MULTICALL_SHEBANG = "--coreutils-prog-shebang="
 
 
-def _multicall_tool(tokens: list[str]) -> tuple[str | None, list[str]]:
-    """(read tool, its args) for a multicall invocation, or (None, [])."""
+def _multicall_tool(tokens: list[str]) -> tuple[str | None, list[list[str]]]:
+    """(read tool, candidate arg lists) for a multicall invocation."""
     if len(tokens) < 2:
         return None, []
     first = _deobfuscate_shell_word_for_detection(tokens[1])
-    for prefix in _GNU_MULTICALL_PROG_OPTIONS:
-        if first.startswith(prefix):
-            name = os.path.basename(first[len(prefix):]).lower()
-            return _read_tool_name(name), tokens[2:]
-    return _read_tool_name(os.path.basename(first).lower()), tokens[2:]
+    if first.startswith(_GNU_MULTICALL_SHEBANG):
+        name = os.path.basename(first[len(_GNU_MULTICALL_SHEBANG):]).lower()
+        return _read_tool_name(name), [tokens[2:], tokens[3:]]
+    if first.startswith(_GNU_MULTICALL_PROG):
+        name = os.path.basename(first[len(_GNU_MULTICALL_PROG):]).lower()
+        return _read_tool_name(name), [tokens[2:]]
+    return _read_tool_name(os.path.basename(first).lower()), [tokens[2:]]
 # Tools whose option parser accepts any unambiguous prefix of a long option
 # (GNU getopt_long / argp): `sort --compress=prog`, `sort --com=prog` and
 # `man --pag=prog` all execute prog — measured for GNU sort 9.7, uutils sort
@@ -1647,11 +1652,12 @@ def _execution_flag_findings(command: str):
                 if found:
                     yield ("shell command via -c/-lc flag", payload)
             tool = _read_tool_name(executable_name)
-            tool_args = tokens[1:]
+            arg_lists = [tokens[1:]]
             if tool is None and executable_name in _READ_TOOL_MULTICALL:
-                tool, tool_args = _multicall_tool(tokens)
+                tool, arg_lists = _multicall_tool(tokens)
             if tool is not None:
-                finding = _read_tool_exec_flag(tool, tool_args)
+                finding = next(filter(None, (
+                    _read_tool_exec_flag(tool, args) for args in arg_lists)), None)
                 if finding:
                     option, payload = finding
                     yield (f"arbitrary program execution via {tool} {option}", payload)
