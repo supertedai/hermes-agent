@@ -210,3 +210,34 @@ def test_ordinary_wrapper_use_is_not_hardline(command):
 )
 def test_ordinary_wrapper_use_is_not_dangerous(command):
     assert detect_dangerous_command(command) == (False, None, None), command
+
+
+# ---- the grammar's own limits fail closed -----------------------------------
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "nice " * 17 + "python3 -c x",
+        "nice " * 17 + "rm -rf /",
+        "timeout " + "-v " * 70 + "5 python3 -c x",
+        "xargs " + "-0 " * 70 + "rm -rf /",
+        "echo ok; " + "nice " * 20 + "ls",
+    ],
+)
+def test_wrapper_prefix_beyond_parser_limits_fails_closed(command):
+    assert detect_hardline_command(command) == (True, "command parser limit exceeded")
+    assert detect_dangerous_command(command)[0]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Long commands that are not wrapper prefixes are not limited.
+        "ls " + "file " * 100,
+        "nice " * 3 + "make " + "-j8 " * 80,
+        "echo " + "word " * 200,
+    ],
+)
+def test_long_ordinary_commands_are_not_parser_limited(command):
+    assert detect_hardline_command(command) == (False, None)
+    assert detect_dangerous_command(command) == (False, None, None)

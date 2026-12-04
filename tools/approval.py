@@ -512,6 +512,8 @@ def detect_hardline_command(command: str) -> tuple:
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
     normalized = _normalize_command_for_detection(command)
+    if _command_prefix_limit_exceeded(normalized):
+        return (True, _PARSER_LIMIT_DESCRIPTION)
     _, malformed_grep = _grep_safe_detection_variant(normalized)
     if malformed_grep:
         return (True, _MALFORMED_EXEC_DESCRIPTION)
@@ -2172,13 +2174,20 @@ def _wrapper_operand_starts(grammar: _WrapperGrammar, word, index: int) -> set[i
 
 def _command_word_indices(word) -> list[int]:
     """Indices of words in command position: leading NAME=VALUE assignments,
-    each wrapper, and every word that may be the command a wrapper runs."""
+    each wrapper, and every word that may be the command a wrapper runs.
+
+    Sets `word.limit_hit` when the wrapper depth or the prefix word limit cut
+    the walk short while still inside a wrapper prefix — the command those
+    words lead to was never seen, and callers must fail closed."""
     found: set[int] = set()
     pending = [(0, 0)]
     while pending:
         i, depth = pending.pop()
         current = word(i)
-        if current is None or i in found or depth > _MAX_WRAPPER_DEPTH:
+        if current is None or i in found:
+            continue
+        if depth > _MAX_WRAPPER_DEPTH:
+            word.limit_hit = True
             continue
         found.add(i)
         if _ENV_ASSIGNMENT_RE.fullmatch(current):
@@ -2206,9 +2215,29 @@ def _command_prefix_reader(command: str, command_start: int):
                 return None
             spans.append((word_start, word_end, raw))
             words.append(_deobfuscate_shell_word_for_detection(raw))
-        return words[i] if i < len(words) else None
+        if i < len(words):
+            return words[i]
+        if len(spans) >= _MAX_COMMAND_PREFIX_WORDS:
+            word_start, word_end, _ = _read_shell_word(command, spans[-1][1])
+            if word_start != word_end:
+                word.limit_hit = True
+        return None
 
+    word.limit_hit = False
     return word, spans
+
+
+def _command_prefix_limit_exceeded(command: str) -> bool:
+    """True when some command's wrapper prefix is longer or deeper than the
+    grammar walks (`_MAX_COMMAND_PREFIX_WORDS`, `_MAX_WRAPPER_DEPTH`). Like
+    `_command_parser_limit_exceeded`, a limit that was reached is a reason to
+    stop the command, never to let the unread rest through."""
+    for command_start in _iter_shell_command_starts(command):
+        word, _ = _command_prefix_reader(command, command_start)
+        _command_word_indices(word)
+        if word.limit_hit:
+            return True
+    return False
 
 
 def _iter_shell_command_word_spans(command: str):
@@ -2348,6 +2377,8 @@ def detect_dangerous_command(command: str) -> tuple:
         return (True, _PARSER_LIMIT_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION)
     if _is_verification_artifact_cleanup(command):
         return (False, None, None)
+    if _command_prefix_limit_exceeded(_normalize_command_for_detection(command)):
+        return (True, _PARSER_LIMIT_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION)
 
     for command_variant in _command_detection_variants(command):
         command_lower = command_variant.lower()
