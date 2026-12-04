@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+from dataclasses import dataclass
 from typing import Optional
 from hermes_cli.config import cfg_get
 
@@ -511,6 +512,8 @@ def detect_hardline_command(command: str) -> tuple:
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
     normalized = _normalize_command_for_detection(command)
+    if _command_prefix_limit_exceeded(normalized):
+        return (True, _PARSER_LIMIT_DESCRIPTION)
     _, malformed_grep = _grep_safe_detection_variant(normalized)
     if malformed_grep:
         return (True, _MALFORMED_EXEC_DESCRIPTION)
@@ -1104,6 +1107,89 @@ _SUDO_OPTIONS_WITH_ARG = {
     "-u", "--user",
 }
 
+
+@dataclass(frozen=True)
+class _WrapperGrammar:
+    """How a command-running wrapper consumes words before its COMMAND.
+
+    `arg_options` take a value (`-n 5`, `-n5`, `--adjustment=5`); `flag_options`
+    take none. An option the table does not know is explored BOTH ways (flag,
+    and value-taking) — GNU getopt also resolves unambiguous long-option
+    prefixes (`timeout --sig KILL`), and guessing wrong in either direction
+    would hide the real command. `positionals` is how many operands precede
+    COMMAND (`timeout DURATION`, `taskset MASK`, `flock FILE`).
+
+    Because unknowns are explored both ways, a missing entry can only cost
+    precision (an extra candidate word), never hide a command. `--`, nice's
+    obsolescent `-N` and env's NAME=VALUE operands need no special case for
+    the same reason: the first two are explored as unknown options, and
+    assignments are skipped by `_command_word_indices`.
+    """
+    arg_options: frozenset = frozenset()
+    flag_options: frozenset = frozenset()
+    positionals: int = 0
+
+
+def _wg(arg=(), flag=(), **kw):
+    return _WrapperGrammar(frozenset(arg), frozenset(flag), **kw)
+
+
+# Measured 2026-12-04 from `--help` of uutils + GNU coreutils (nice, timeout,
+# stdbuf), util-linux (ionice, chrt, taskset, flock), GNU findutils (xargs) and
+# OpenBSD doas(1). Card t_72cd2c9f: before this table only sudo/env/exec/
+# nohup/setsid/time/command/builtin were understood, so `nice python3 -c …`,
+# `timeout 5 rm -rf /` and `xargs sort --compress-program=…` hid the command.
+_WRAPPER_GRAMMARS = {
+    "sudo": _wg(arg=_SUDO_OPTIONS_WITH_ARG | {
+        "-C", "-D", "-R", "-r", "-T", "-t", "-U",
+        "--chdir", "--chroot", "--command-timeout", "--other-user", "--role", "--type",
+    }, flag=(
+        "-A", "-b", "-E", "-e", "-H", "-i", "-K", "-k", "-l", "-n", "-P", "-S", "-s",
+        "-V", "-v", "--askpass", "--background", "--preserve-env", "--edit",
+        "--set-home", "--login", "--remove-timestamp", "--reset-timestamp", "--list",
+        "--non-interactive", "--preserve-groups", "--stdin", "--shell",
+    )),
+    "doas": _wg(arg=("-u", "-C"), flag=("-L", "-n", "-s")),
+    "env": _wg(arg=("-u", "-C", "--unset", "--chdir"),
+               flag=("-i", "-0", "-v", "--ignore-environment", "--null", "--debug")),
+    "exec": _wg(arg=("-a",), flag=("-c", "-l")),
+    "nohup": _wg(),
+    "setsid": _wg(flag=("-c", "-f", "-w", "--ctty", "--fork", "--wait")),
+    "time": _wg(arg=("-f", "-o", "--format", "--output"),
+                flag=("-a", "-p", "-q", "-v", "--append", "--portability", "--quiet", "--verbose")),
+    "command": _wg(flag=("-p", "-v", "-V")),
+    "builtin": _wg(),
+    "nice": _wg(arg=("-n", "--adjustment")),
+    "ionice": _wg(arg=("-c", "-n", "--class", "--classdata"), flag=("-t", "--ignore")),
+    "timeout": _wg(arg=("-k", "-s", "--kill-after", "--signal"),
+                   flag=("-f", "-p", "-v", "--foreground", "--preserve-status", "--verbose"),
+                   positionals=1),
+    "stdbuf": _wg(arg=("-i", "-o", "-e", "--input", "--output", "--error")),
+    "chrt": _wg(arg=("-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"),
+                flag=("-a", "-b", "-d", "-f", "-i", "-m", "-o", "-p", "-R", "-r", "-v",
+                      "--all-tasks", "--batch", "--deadline", "--fifo", "--idle", "--max",
+                      "--other", "--pid", "--reset-on-fork", "--rr", "--verbose"),
+                positionals=1),
+    "taskset": _wg(flag=("-a", "-c", "-p", "--all-tasks", "--cpu-list", "--pid"), positionals=1),
+    "xargs": _wg(arg=("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file",
+                      "--delimiter", "--max-lines", "--max-args", "--max-procs",
+                      "--max-chars", "--process-slot-var"),
+                 # -e/-i/-l and --eof/--replace take an OPTIONAL value, which
+                 # getopt only accepts attached: as bare words they are flags.
+                 flag=("-0", "-e", "-i", "-l", "-o", "-p", "-r", "-t", "-x", "--null",
+                       "--eof", "--replace", "--open-tty", "--interactive",
+                       "--no-run-if-empty", "--verbose", "--exit", "--show-limits")),
+    # flock FILE COMMAND… — or flock FILE -c 'string', whose string is found
+    # by _flock_command_payload() as a shell payload.
+    "flock": _wg(arg=("-w", "-E", "-c", "--timeout", "--conflict-exit-code", "--command"),
+                 flag=("-s", "-x", "-u", "-n", "-o", "-F", "--shared", "--exclusive",
+                       "--unlock", "--nonblock", "--close", "--no-fork", "--fcntl",
+                       "--verbose"),
+                 positionals=1),
+}
+_MAX_COMMAND_PREFIX_WORDS = 64
+_MAX_WRAPPER_DEPTH = 16
+
 _INTERPRETER_EXEC_FLAGS = {
     "python": {"-c"},
     "node": {"-e", "--eval", "-p", "--print"},
@@ -1620,6 +1706,47 @@ def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:
     return None
 
 
+def _flock_command_payload(args: list[str]) -> tuple[bool, str | None]:
+    """(found, payload) for `flock [opts] FILE -c STRING` / `--command`.
+
+    flock runs STRING through `sh -c`, so it is a shell payload exactly like
+    `bash -c`. `-c` may sit among the options or right after FILE (util-linux
+    checks argv[optind+1] for -c/--command).
+    """
+    grammar = _WRAPPER_GRAMMARS["flock"]
+    index = 0
+    seen_file = False
+    while index < len(args):
+        token = args[index]
+        if token == "--":
+            return False, None
+        name, attached = _split_option(token) if token.startswith("--") else (token, None)
+        if name == "--command":
+            payload = attached if attached is not None else (
+                args[index + 1] if index + 1 < len(args) else None)
+            return True, payload
+        if token.startswith("-") and not token.startswith("--") and len(token) > 1:
+            for offset, char in enumerate(token[1:], start=1):
+                if char == "c":
+                    rest = token[offset + 1:]
+                    payload = rest or (args[index + 1] if index + 1 < len(args) else None)
+                    return True, payload
+                if "-" + char in grammar.arg_options:
+                    if offset == len(token) - 1:
+                        index += 1
+                    break
+            index += 1
+            continue
+        if token.startswith("--"):
+            index += 2 if name in grammar.arg_options and attached is None else 1
+            continue
+        if seen_file:
+            return False, None  # flock FILE COMMAND…: the command is a word, not a string
+        seen_file = True
+        index += 1
+    return False, None
+
+
 def _execution_flag_findings(command: str):
     """Yield scoped execution mechanisms and any executable payloads."""
     for segment in _iter_top_level_shell_segments(command):
@@ -1651,6 +1778,10 @@ def _execution_flag_findings(command: str):
                 found, payload = _bash_exec_payload(tokens[1:])
                 if found:
                     yield ("shell command via -c/-lc flag", payload)
+            if executable_name == "flock":
+                found, payload = _flock_command_payload(tokens[1:])
+                if found:
+                    yield ("shell command via flock -c", payload)
             tool = _read_tool_name(executable_name)
             arg_lists = [tokens[1:]]
             if tool is None and executable_name in _READ_TOOL_MULTICALL:
@@ -1992,46 +2123,166 @@ def _mark_command_starts(command: str) -> str:
     return "".join(parts)
 
 
+def _wrapper_operand_starts(grammar: _WrapperGrammar, word, index: int) -> set[int]:
+    """Indices where a wrapper's COMMAND may begin, given its words from
+    `index`. `word(i)` is the deobfuscated i-th word (case intact) or None.
+    Unknown options are explored both as flags and as value-taking options."""
+    results: set[int] = set()
+    stack = [(index, grammar.positionals)]
+    seen: set[tuple[int, int]] = set()
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, positionals = state
+        current = word(i)
+        if current is None:
+            continue
+        if current.startswith("-") and len(current) > 1:
+            name = current.split("=", 1)[0]
+            if current.startswith("--"):
+                if "=" in current or name in grammar.flag_options:
+                    stack.append((i + 1, positionals))
+                elif name in grammar.arg_options:
+                    stack.append((i + 2, positionals))
+                else:
+                    stack.append((i + 1, positionals))
+                    stack.append((i + 2, positionals))
+                continue
+            # Short bundle: the first value-taking letter owns the rest of the
+            # word, or the next word when it is last.
+            for offset, char in enumerate(current[1:], start=1):
+                flag = "-" + char
+                if flag in grammar.arg_options:
+                    stack.append((i + 1 if offset < len(current) - 1 else i + 2,
+                                  positionals))
+                    break
+                if flag not in grammar.flag_options:
+                    stack.append((i + 1, positionals))
+                    stack.append((i + 2, positionals))
+                    break
+            else:
+                stack.append((i + 1, positionals))
+            continue
+        if positionals > 0:
+            stack.append((i + 1, positionals - 1))
+            continue
+        results.add(i)
+    return results
+
+
+def _command_word_indices(word) -> list[int]:
+    """Indices of words in command position: leading NAME=VALUE assignments,
+    each wrapper, and every word that may be the command a wrapper runs.
+
+    Sets `word.limit_hit` when the wrapper depth or the prefix word limit cut
+    the walk short while still inside a wrapper prefix — the command those
+    words lead to was never seen, and callers must fail closed."""
+    found: set[int] = set()
+    pending = [(0, 0)]
+    while pending:
+        i, depth = pending.pop()
+        current = word(i)
+        if current is None or i in found:
+            continue
+        if depth > _MAX_WRAPPER_DEPTH:
+            word.limit_hit = True
+            continue
+        found.add(i)
+        if _ENV_ASSIGNMENT_RE.fullmatch(current):
+            pending.append((i + 1, depth))
+            continue
+        grammar = _WRAPPER_GRAMMARS.get(os.path.basename(current).lower())
+        if grammar is not None:
+            pending.extend((j, depth + 1) for j in _wrapper_operand_starts(grammar, word, i + 1))
+    return sorted(found)
+
+
+def _command_prefix_reader(command: str, command_start: int):
+    """(word, spans): a lazy reader of the words from one command start.
+    `word(i)` returns the deobfuscated i-th word (or None), case intact —
+    option letters are case-sensitive (`xargs -I` vs `-i`); only command
+    names are compared lower-cased. `spans[i]` is (start, end, raw)."""
+    spans: list[tuple[int, int, str]] = []
+    words: list[str] = []
+
+    def word(i: int) -> str | None:
+        while len(spans) <= i and len(spans) < _MAX_COMMAND_PREFIX_WORDS:
+            pos = spans[-1][1] if spans else command_start
+            word_start, word_end, raw = _read_shell_word(command, pos)
+            if word_start == word_end:
+                return None
+            spans.append((word_start, word_end, raw))
+            words.append(_deobfuscate_shell_word_for_detection(raw))
+        if i < len(words):
+            return words[i]
+        if len(spans) >= _MAX_COMMAND_PREFIX_WORDS:
+            word_start, word_end, _ = _read_shell_word(command, spans[-1][1])
+            if word_start != word_end:
+                word.limit_hit = True
+        return None
+
+    word.limit_hit = False
+    return word, spans
+
+
+def _command_prefix_limit_exceeded(command: str) -> bool:
+    """True when some command's wrapper prefix is longer or deeper than the
+    grammar walks (`_MAX_COMMAND_PREFIX_WORDS`, `_MAX_WRAPPER_DEPTH`). Like
+    `_command_parser_limit_exceeded`, a limit that was reached is a reason to
+    stop the command, never to let the unread rest through."""
+    for command_start in _iter_shell_command_starts(command):
+        word, _ = _command_prefix_reader(command, command_start)
+        _command_word_indices(word)
+        if word.limit_hit:
+            return True
+    return False
+
+
 def _iter_shell_command_word_spans(command: str):
     """Yield command-position words that may be executable names."""
     for command_start in _iter_shell_command_starts(command):
-        pos = command_start
-        prefix_words = 0
-        skip_wrapper_options = False
-        skip_next_wrapper_arg = False
-        while prefix_words < 12:
-            word_start, word_end, word = _read_shell_word(command, pos)
-            if word_start == word_end:
-                break
-            deobfuscated = _deobfuscate_shell_word_for_detection(word)
-            lower_word = deobfuscated.lower()
-            if skip_next_wrapper_arg:
-                skip_next_wrapper_arg = False
-                pos = word_end
-                prefix_words += 1
-                continue
-            if skip_wrapper_options and lower_word.startswith("-"):
-                option_name = lower_word.split("=", 1)[0]
-                skip_next_wrapper_arg = (
-                    "=" not in lower_word
-                    and option_name in _SUDO_OPTIONS_WITH_ARG
-                )
-                pos = word_end
-                prefix_words += 1
-                continue
+        word, spans = _command_prefix_reader(command, command_start)
+        for i in _command_word_indices(word):
+            yield spans[i]
 
-            yield (word_start, word_end, word)
-            prefix_words += 1
 
-            if lower_word in _COMMAND_WRAPPER_WORDS:
-                skip_wrapper_options = lower_word in {"sudo", "env"}
-                pos = word_end
+_MAX_WRAPPER_STRIP_VARIANTS = 4
+
+
+def _wrapper_stripped_variants(command: str):
+    """Yield the command with each wrapper/assignment prefix removed, so the
+    `_CMDPOS`-anchored hardline and dangerous patterns see the command the
+    wrappers run (`timeout 5 rm -rf /` -> `rm -rf /`). `_CMDPOS` itself only
+    knows sudo/env/exec/nohup/setsid/time; the grammar knows the rest.
+
+    Where the grammar finds several possible commands for one start (an
+    unknown option explored both ways), variant k cuts to the k-th candidate.
+    """
+    cuts: list[tuple[int, list[int]]] = []
+    for command_start in _iter_shell_command_starts(command):
+        word, spans = _command_prefix_reader(command, command_start)
+        targets = []
+        for i in _command_word_indices(word):
+            current = word(i)
+            if i == 0 or current is None or _ENV_ASSIGNMENT_RE.fullmatch(current) \
+                    or os.path.basename(current).lower() in _WRAPPER_GRAMMARS:
                 continue
-            if _ENV_ASSIGNMENT_RE.fullmatch(deobfuscated):
-                skip_wrapper_options = False
-                pos = word_end
-                continue
-            break
+            targets.append(spans[i][0])
+        if targets:
+            cuts.append((command_start, targets))
+    if not cuts:
+        return
+    rounds = min(_MAX_WRAPPER_STRIP_VARIANTS, max(len(t) for _, t in cuts))
+    for k in range(rounds):
+        parts: list[str] = []
+        previous = 0
+        for start, targets in cuts:
+            parts.extend((command[previous:start], "\n"))
+            previous = targets[min(k, len(targets) - 1)]
+        parts.append(command[previous:])
+        yield "".join(parts)
 
 
 def _command_detection_variants(command: str):
@@ -2074,6 +2325,13 @@ def _command_detection_variants(command: str):
     if marked != grep_safe and marked not in seen:
         seen.add(marked)
         yield marked
+    # Wrappers the flat `_CMDPOS` prefix does not know (nice, timeout, xargs,
+    # doas, …) hide the command they run from the anchored patterns. Cut the
+    # structurally identified prefix away and offer that command bare.
+    for stripped in _wrapper_stripped_variants(grep_safe):
+        if stripped not in seen:
+            seen.add(stripped)
+            yield stripped
     # Shell quoting/escaping can spell a dangerous executable name in pieces
     # (for example r\m or r''m). Keep that deobfuscation scoped to command
     # words so similarly shaped arguments do not become false positives.
@@ -2119,6 +2377,8 @@ def detect_dangerous_command(command: str) -> tuple:
         return (True, _PARSER_LIMIT_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION)
     if _is_verification_artifact_cleanup(command):
         return (False, None, None)
+    if _command_prefix_limit_exceeded(_normalize_command_for_detection(command)):
+        return (True, _PARSER_LIMIT_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION)
 
     for command_variant in _command_detection_variants(command):
         command_lower = command_variant.lower()
