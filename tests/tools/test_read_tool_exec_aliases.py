@@ -26,6 +26,10 @@ from tools.approval import detect_dangerous_command, detect_hardline_command
         "coreutils sort --compress-program=sh names.txt",
         "/usr/bin/coreutils sort --compress-program sh names.txt",
         "coreutils gnusort --compress-program=sh names.txt",
+        # GNU single-binary coreutils names the utility in an option.
+        "coreutils --coreutils-prog=sort --compress-program=sh names.txt",
+        "coreutils --coreutils-prog=sort --com=sh names.txt",
+        "coreutils --coreutils-prog-shebang=sort script.sh --compress-program=sh names.txt",
         # Abbreviated long options (getopt_long / argp prefixes).
         "sort --compress=sh names.txt",
         "sort --com=sh names.txt",
@@ -62,6 +66,8 @@ def test_program_running_flag_is_flagged_under_alias_or_abbreviation(command):
         "gsort -n names.txt",
         "coreutils ls -l",
         "coreutils",
+        "coreutils --coreutils-prog=sort -n names.txt",
+        "coreutils --coreutils-prog=ls -l",
         "sort --check names.txt",
         "sort --buffer-size=1K names.txt",
         "man --path ls",
@@ -92,6 +98,13 @@ def test_malformed_alias_or_multicall_command_fails_closed(command):
     assert "malformed" in description
 
 
+def test_gnu_shebang_multicall_scans_script_operand_conservatively():
+    # GNU skips the SCRIPT word after --coreutils-prog-shebang=; we scan it,
+    # so a look-alike script name over-flags rather than hiding anything.
+    assert detect_dangerous_command(
+        "coreutils --coreutils-prog-shebang=sort --compress-program=x.sh names.txt")[0]
+
+
 def test_ambiguous_prefix_is_flagged_conservatively():
     # GNU sort rejects `--c` as ambiguous (--check / --compress-program) and
     # runs nothing. Reporting it costs one approval prompt; the alternative
@@ -112,6 +125,7 @@ def test_ripgrep_is_not_treated_as_abbreviating():
         "gnusort --compress-program='rm -rf /' names.txt",
         "coreutils sort --compress='rm -rf /' names.txt",
         "sort --com='rm -rf /' names.txt",
+        "coreutils --coreutils-prog=sort --compress-program='rm -rf /' names.txt",
     ],
 )
 def test_alias_and_abbreviation_payloads_reach_hardline_floor(command):

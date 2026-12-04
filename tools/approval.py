@@ -1133,8 +1133,26 @@ _READ_TOOL_EXEC_FLAGS = {
 _READ_TOOL_ALIASES = {"gnusort": "sort", "gsort": "sort"}
 # Multicall binaries that take the utility name as their first argument:
 # `coreutils sort --compress-program=prog` runs prog exactly like `sort`
-# (uutils, measured 2026-12-04).
+# (uutils, measured 2026-12-04). GNU coreutils built as a single binary
+# (`--enable-single-binary`) names the utility in an option instead —
+# `coreutils --coreutils-prog=sort ...` and
+# `coreutils --coreutils-prog-shebang=sort SCRIPT ...`. Only the option word is
+# skipped in both: the shebang form's SCRIPT operand is scanned too, so a wrong
+# reading of how many words the binary consumes can over-flag, never hide.
 _READ_TOOL_MULTICALL = frozenset({"coreutils"})
+_GNU_MULTICALL_PROG_OPTIONS = ("--coreutils-prog-shebang=", "--coreutils-prog=")
+
+
+def _multicall_tool(tokens: list[str]) -> tuple[str | None, list[str]]:
+    """(read tool, its args) for a multicall invocation, or (None, [])."""
+    if len(tokens) < 2:
+        return None, []
+    first = _deobfuscate_shell_word_for_detection(tokens[1])
+    for prefix in _GNU_MULTICALL_PROG_OPTIONS:
+        if first.startswith(prefix):
+            name = os.path.basename(first[len(prefix):]).lower()
+            return _read_tool_name(name), tokens[2:]
+    return _read_tool_name(os.path.basename(first).lower()), tokens[2:]
 # Tools whose option parser accepts any unambiguous prefix of a long option
 # (GNU getopt_long / argp): `sort --compress=prog`, `sort --com=prog` and
 # `man --pag=prog` all execute prog — measured for GNU sort 9.7, uutils sort
@@ -1539,6 +1557,9 @@ def _abbreviated_exec_flag(tool: str, option: str) -> str | None:
     Deliberately conservative: a prefix that the real parser would reject as
     ambiguous (`sort --c=prog`: --check/--compress-program) is still reported.
     Over-flagging costs an approval prompt; under-flagging runs a program.
+    For the same reason, abbreviations of argument-TAKING options are not
+    modelled as owning the next word: `sort --tem --com=prog` is reported even
+    though `--tem` (--temporary-directory) would own `--com=prog`.
     A bare `--` (as in `--=prog`) names no option and is not an abbreviation.
     """
     if (
@@ -1627,10 +1648,8 @@ def _execution_flag_findings(command: str):
                     yield ("shell command via -c/-lc flag", payload)
             tool = _read_tool_name(executable_name)
             tool_args = tokens[1:]
-            if tool is None and executable_name in _READ_TOOL_MULTICALL and len(tokens) > 1:
-                tool = _read_tool_name(
-                    os.path.basename(_deobfuscate_shell_word_for_detection(tokens[1])).lower())
-                tool_args = tokens[2:]
+            if tool is None and executable_name in _READ_TOOL_MULTICALL:
+                tool, tool_args = _multicall_tool(tokens)
             if tool is not None:
                 finding = _read_tool_exec_flag(tool, tool_args)
                 if finding:
