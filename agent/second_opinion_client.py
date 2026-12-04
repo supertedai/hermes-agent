@@ -173,6 +173,23 @@ def _call_openai(key: str, prompt: str) -> dict:
         raise
 
 
+def _extract(data: object) -> tuple[str, str]:
+    """(ekko-modell, tekst) fra et chat completions-svar. TYPESJEKKET på hvert
+    nivå: et svar med feil form gir tomme strenger — og dermed UNAVAILABLE —
+    aldri et unntak som velter runneren før stemmene er loggført. Bare
+    strenger godtas; en liste stringifisert til «['gpt-6-luna']» er ikke et
+    ekko."""
+    if not isinstance(data, dict):
+        return "", ""
+    model = data.get("model")
+    model = model if isinstance(model, str) else ""
+    choices = data.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    message = choice.get("message") if isinstance(choice, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    return model, (content.strip() if isinstance(content, str) else "")
+
+
 def fetch_second_opinion(change: ChangeUnderReview, *,
                          trigger_reasons: tuple[str, ...],
                          diff_text: str) -> SecondOpinionOutcome:
@@ -199,16 +216,10 @@ def fetch_second_opinion(change: ChangeUnderReview, *,
     except Exception as exc:  # noqa: BLE001
         return SecondOpinionOutcome.unavailable(
             f"api error: {type(exc).__name__}: {exc}", gate="second_opinion_runtime")
-    if not isinstance(data, dict):
-        return SecondOpinionOutcome.unavailable(
-            "api answer is not an object", gate="second_opinion_runtime")
-
     #: API-ekkoet modell-id — identiteten kommer fra en kanal produsenten
     #: ikke setter. Uten den er svaret en påstand, ikke en vurdering; og et
     #: ekko som ikke er modellen vi ba om, er et svar fra et annet panel.
-    reviewer_model = str(data.get("model") or "")
-    choice = (data.get("choices") or [{}])[0] or {}
-    text = str((choice.get("message") or {}).get("content") or "").strip()
+    reviewer_model, text = _extract(data)
     if not reviewer_model or not text:
         return SecondOpinionOutcome.unavailable(
             "empty or unattributed answer from api", gate="second_opinion_runtime")

@@ -149,6 +149,23 @@ def test_answer_from_other_model_is_unavailable(api):
     assert out.reviewer_model == ""
 
 
+@pytest.mark.parametrize("svar", [
+    [],
+    "tekst",
+    {"model": "gpt-6-luna", "choices": {"0": {"message": {"content": "VERDICT: PASS"}}}},
+    {"model": "gpt-6-luna", "choices": ["VERDICT: PASS"]},
+    {"model": "gpt-6-luna", "choices": []},
+    {"model": "gpt-6-luna", "choices": [{"message": "VERDICT: PASS"}]},
+    {"model": "gpt-6-luna", "choices": [{"message": {"content": ["VERDICT: PASS"]}}]},
+    {"model": ["gpt-6-luna"], "choices": [{"message": {"content": "VERDICT: PASS"}}]},
+])
+def test_malformed_answer_is_unavailable_not_exception(api, svar):
+    _, state = api
+    state["svar"].append(svar)
+    out = _run()
+    assert out.status is SecondOpinionStatus.UNAVAILABLE
+
+
 def test_answer_without_echo_is_unavailable(api):
     _, state = api
     state["svar"].append({"choices": [{"message": {"content": "VERDICT: PASS"}}]})
