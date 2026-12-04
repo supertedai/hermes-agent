@@ -236,6 +236,8 @@ def test_wrapper_prefix_beyond_parser_limits_fails_closed(command):
         "ls " + "file " * 100,
         "nice " * 3 + "make " + "-j8 " * 80,
         "echo " + "word " * 200,
+        # Exactly 64 words, nothing after the limit: the walk saw everything.
+        "timeout" + " -v" * 63,
     ],
 )
 def test_long_ordinary_commands_are_not_parser_limited(command):
