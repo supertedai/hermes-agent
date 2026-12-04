@@ -10,24 +10,50 @@ motsi den.
 
 Hemmeligheten er FIL-basert, ikke env: fila leses ved hvert kall, modus 0600
 håndheves — feil modus er ingen konfigurasjon, aldri stille bruk.
+
+MODELLEN ER HUSETS PANEL (kort t_5f649950, 2026-12-04). Klienten kalte
+`claude-opus-5` mot api.anthropic.com til kontoen svarte HTTP 400 «credit
+balance is too low» (ADR-106; målt på nytt fra Faber 2026-12-04). Husets
+standardpanel for ALLE andremeninger er `gpt-6-luna` (Mortens beslutning
+2026-12-04, Hetzner PR #1899, kort t_3a11824d). Klienten bruker nå samme
+modell, samme rute (direkte api.openai.com) og samme verifisering som
+`claude_opus_api.py` i Hetzner-repoet — men direkte, ikke som underprosess:
+Faber-verten har verken en fersk kopi av det skriptet eller nøkkelkildene det
+leter i, og en underprosess mot en drivende kopi er en andre sannhet.
+
+Verifiseringen er STRENGERE enn «et ekko finnes»: ekkoet må være modellen som
+ble bedt om (eller dens daterte snapshot). Svarer API-et med en annen modell,
+er svaret ikke fra panelet vi ba om — og da er det UNAVAILABLE, ikke en stemme.
+
+Eskaleringen (deepseek-v4-pro ved BLOCK eller konfidens under 0,75) bor i
+husets panelskript og er ikke en del av denne klienten; den er uendret.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import stat
+import urllib.error
 import urllib.request
 
 from agent.second_opinion import ChangeUnderReview, SecondOpinionOutcome
 from agent.code_workflow import SecretPolicy
 
-_KEY_FILE = os.path.expanduser("~/.config/faber/anthropic.env")
-_API_URL = "https://api.anthropic.com/v1/messages"
-_MODEL = "claude-opus-5"
-#: Romslig med vilje: modeller med utvidet tenkning bruker budsjettet på
-#: thinking-blokker først. Et tomt tekstsvar pga. trangt budsjett leste vi
-#: tidligere som «reviewer nede» — det var røret som var for kort.
+_KEY_FILE = os.path.expanduser("~/.config/faber/openai.env")
+_KEY_VAR = "OPENAI_API_KEY"
+_API_URL = "https://api.openai.com/v1/chat/completions"
+#: Husets standardpanel — samme konstant som `MODEL` i Hetzner-repoets
+#: `claude_opus_api.py`. `gpt-6.2-luna` ble bedt om, men finnes ikke på
+#: kontoen (/v1/models lister bare gpt-5.6-luna og gpt-6-luna, målt
+#: 2026-12-04).
+_MODEL = "gpt-6-luna"
+#: Romslig med vilje: modeller med resonnering bruker budsjettet før de
+#: skriver. Et tomt tekstsvar pga. trangt budsjett leste vi tidligere som
+#: «reviewer nede» — det var røret som var for kort. Samme tak som husets
+#: openai-rute (`STANDARD_TAK`).
 _MAX_TOKENS = 10000
+_SNAPSHOT = re.compile(r"-\d{4}-\d{2}-\d{2}")
 
 
 def _read_key() -> str:
@@ -35,11 +61,23 @@ def _read_key() -> str:
     if stat.S_IMODE(st.st_mode) != 0o600:
         raise PermissionError(f"key file mode is not 0600: {oct(stat.S_IMODE(st.st_mode))}")
     for line in open(_KEY_FILE, encoding="utf-8"):
-        if line.startswith("ANTHROPIC_API_KEY="):
-            key = line.split("=", 1)[1].strip()
+        if line.startswith(_KEY_VAR + "="):
+            key = line.split("=", 1)[1].strip().strip("'\"")
             if key:
                 return key
-    raise KeyError("ANTHROPIC_API_KEY not found in key file")
+    raise KeyError(f"{_KEY_VAR} not found in key file")
+
+
+def _model_verified(requested: str, echoed: str) -> bool:
+    """Er API-ekkoet modellen vi ba om? Eksakt, eller dens daterte snapshot
+    (`<modell>-ÅÅÅÅ-MM-DD`, OpenAIs navneform). Alt annet — tomt ekko, en
+    annen modell, en søskenmodell som `gpt-6-luna-mini` — er ikke verifisert."""
+    if not echoed:
+        return False
+    if echoed == requested:
+        return True
+    return echoed.startswith(requested) and \
+        _SNAPSHOT.fullmatch(echoed[len(requested):]) is not None
 
 
 def _neutral_prompt(change: ChangeUnderReview, *, trigger_reasons: tuple[str, ...],
@@ -64,22 +102,75 @@ def _neutral_prompt(change: ChangeUnderReview, *, trigger_reasons: tuple[str, ..
     )
 
 
+#: Markdown-pynt en modell setter rundt dommen. `gpt-6-luna` skriver
+#: `**VERDICT: BLOCK**` i fet skrift (målt 2026-12-04). Pyntet fjernes KUN i
+#: kantene av FØRSTE linje — det endrer hvordan dommen kan skrives, ikke hvor
+#: den leses fra.
+_PYNT = "*_`#> \t"
+_DOM = re.compile(r"VERDICT:[\s*_`]*(PASS|BLOCK)\b")
+
+
 def _parse_verdict(text: str) -> tuple[str | None, tuple[str, ...]]:
     """Streng parse: dommen leses KUN fra første linje, og bare i formen
-    'VERDICT: PASS|BLOCK'. Et 'VERDICT:' som dukker opp senere i svaret er
-    data, ikke dom — det er halve injeksjonsvernet (den andre halvparten er
-    prompt-rammen)."""
+    'VERDICT: PASS|BLOCK' (fet/kursiv/kode-pynt i kantene tåles). Et
+    'VERDICT:' som dukker opp senere i svaret er data, ikke dom — det er
+    halve injeksjonsvernet (den andre halvparten er prompt-rammen). En første
+    linje som nevner både PASS og BLOCK er ikke en dom."""
     lines = text.strip().splitlines()
     if not lines:
         return None, ()
-    first = lines[0].strip().upper()
+    first = lines[0].strip().strip(_PYNT).upper()
     reasons = tuple(l.strip() for l in lines[1:] if l.strip())[:8]
-    if first.startswith("VERDICT:"):
-        if "PASS" in first.split(":", 1)[1]:
-            return "pass", reasons
-        if "BLOCK" in first.split(":", 1)[1]:
-            return "block", reasons
-    return None, reasons
+    m = _DOM.match(first)
+    if not m or ("PASS" in first and "BLOCK" in first):
+        return None, reasons
+    return m.group(1).lower(), reasons
+
+
+def _error_detail(exc: urllib.error.HTTPError) -> str:
+    try:
+        body = exc.read().decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return str(exc.reason)
+    try:
+        return str(json.loads(body).get("error", {}).get("message", body))[:500]
+    except (json.JSONDecodeError, AttributeError):
+        return body[:500]
+
+
+class _ApiError(Exception):
+    """HTTP-feil med lest detalj — kroppen til en HTTPError kan bare leses én gang."""
+
+    def __init__(self, code: int, detail: str):
+        super().__init__(f"HTTP {code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+def _call_openai(key: str, prompt: str) -> dict:
+    """Ett kall mot chat completions. Takfeltet er målt, ikke antatt (husets
+    openai-rute, 2026-09-03): Luna-modellene avviser `max_tokens` med HTTP 400
+    og ber om `max_completion_tokens`. Vi sender det nye og faller tilbake på
+    det gamle bare når svaret sier at feltet ikke støttes."""
+    def _post(takfelt: str) -> dict:
+        payload = {"model": _MODEL, takfelt: _MAX_TOKENS,
+                   "messages": [{"role": "user", "content": prompt}]}
+        req = urllib.request.Request(
+            _API_URL, data=json.dumps(payload).encode("utf-8"), method="POST",
+            headers={"authorization": "Bearer " + key,
+                     "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise _ApiError(exc.code, _error_detail(exc)) from exc
+
+    try:
+        return _post("max_completion_tokens")
+    except _ApiError as exc:
+        if exc.code == 400 and "max_completion_tokens" in exc.detail:
+            return _post("max_tokens")
+        raise
 
 
 def fetch_second_opinion(change: ChangeUnderReview, *,
@@ -102,31 +193,29 @@ def fetch_second_opinion(change: ChangeUnderReview, *,
         # En endring ingen vurderer fikk se, er ikke en godkjent endring.
         return SecondOpinionOutcome.unavailable(
             "diff text missing — nothing to review", gate="second_opinion_runtime")
-    payload = {
-        "model": _MODEL,
-        "max_tokens": _MAX_TOKENS,
-        "messages": [{"role": "user", "content": _neutral_prompt(
-            change, trigger_reasons=trigger_reasons, diff_text=diff_text)}],
-    }
-    req = urllib.request.Request(
-        _API_URL, data=json.dumps(payload).encode("utf-8"), method="POST",
-        headers={"x-api-key": key, "anthropic-version": "2023-06-01",
-                 "content-type": "application/json"})
+    prompt = _neutral_prompt(change, trigger_reasons=trigger_reasons, diff_text=diff_text)
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = _call_openai(key, prompt)
     except Exception as exc:  # noqa: BLE001
         return SecondOpinionOutcome.unavailable(
             f"api error: {type(exc).__name__}: {exc}", gate="second_opinion_runtime")
+    if not isinstance(data, dict):
+        return SecondOpinionOutcome.unavailable(
+            "api answer is not an object", gate="second_opinion_runtime")
 
     #: API-ekkoet modell-id — identiteten kommer fra en kanal produsenten
-    #: ikke setter. Uten den er svaret en påstand, ikke en vurdering.
-    reviewer_model = str(data.get("model", ""))
-    text = "".join(b.get("text", "") for b in data.get("content", [])
-                   if b.get("type") == "text").strip()
+    #: ikke setter. Uten den er svaret en påstand, ikke en vurdering; og et
+    #: ekko som ikke er modellen vi ba om, er et svar fra et annet panel.
+    reviewer_model = str(data.get("model") or "")
+    choice = (data.get("choices") or [{}])[0] or {}
+    text = str((choice.get("message") or {}).get("content") or "").strip()
     if not reviewer_model or not text:
         return SecondOpinionOutcome.unavailable(
             "empty or unattributed answer from api", gate="second_opinion_runtime")
+    if not _model_verified(_MODEL, reviewer_model):
+        return SecondOpinionOutcome.unavailable(
+            f"model not verified: asked for {_MODEL}, api echoed {reviewer_model}",
+            gate="second_opinion_runtime")
 
     verdict, reasons = _parse_verdict(text)
     if verdict == "pass":
