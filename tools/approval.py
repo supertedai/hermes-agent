@@ -1126,6 +1126,21 @@ _READ_TOOL_EXEC_FLAGS = {
     "ag": {"--pager"},
     "man": {"--pager", "--html", "-P", "-H"},
 }
+# Other names the same binary answers to. GNU coreutils is installed as
+# `gnusort` next to uutils' `sort` on Ubuntu 26.04 and as `gsort` by Homebrew
+# on macOS; both execute `--compress-program` (measured 2026-12-04, t_ffe25a42).
+# Keyed by executable basename, valued by the table key above.
+_READ_TOOL_ALIASES = {"gnusort": "sort", "gsort": "sort"}
+# Multicall binaries that take the utility name as their first argument:
+# `coreutils sort --compress-program=prog` runs prog exactly like `sort`
+# (uutils, measured 2026-12-04).
+_READ_TOOL_MULTICALL = frozenset({"coreutils"})
+# Tools whose option parser accepts any unambiguous prefix of a long option
+# (GNU getopt_long / argp): `sort --compress=prog`, `sort --com=prog` and
+# `man --pag=prog` all execute prog — measured for GNU sort 9.7, uutils sort
+# and man-db; ag uses getopt_long. ripgrep does NOT (`rg --pr` is rejected),
+# so it is deliberately absent.
+_READ_TOOLS_ABBREVIATING_LONG_OPTIONS = frozenset({"sort", "man", "ag"})
 # Required-argument options are ownership boundaries: an option-looking next
 # token is data, not another option. These sets mirror the invocation grammar
 # of the supported binaries (ripgrep 14, GNU sort, man-db, and ag 2.2).
@@ -1511,6 +1526,33 @@ def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
     return False, None
 
 
+def _read_tool_name(executable_name: str) -> str | None:
+    """The `_READ_TOOL_EXEC_FLAGS` key an executable basename answers to."""
+    name = _READ_TOOL_ALIASES.get(executable_name, executable_name)
+    return name if name in _READ_TOOL_EXEC_FLAGS else None
+
+
+def _abbreviated_exec_flag(tool: str, option: str) -> str | None:
+    """The program-running long flag `option` abbreviates, for tools whose
+    parser accepts unambiguous prefixes.
+
+    Deliberately conservative: a prefix that the real parser would reject as
+    ambiguous (`sort --c=prog`: --check/--compress-program) is still reported.
+    Over-flagging costs an approval prompt; under-flagging runs a program.
+    A bare `--` (as in `--=prog`) names no option and is not an abbreviation.
+    """
+    if (
+        tool not in _READ_TOOLS_ABBREVIATING_LONG_OPTIONS
+        or not option.startswith("--")
+        or len(option) < 3
+    ):
+        return None
+    for flag in sorted(_READ_TOOL_EXEC_FLAGS[tool]):
+        if flag.startswith(option):  # option starts with "--", so flag does too
+            return flag
+    return None
+
+
 def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:
     """Return (option, program) for a read-only tool's program-running flag."""
     flags = _READ_TOOL_EXEC_FLAGS[tool]
@@ -1520,7 +1562,7 @@ def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:
         if token == "--":
             break
         option, payload = _split_option(token)
-        matched = option if option in flags else None
+        matched = option if option in flags else _abbreviated_exec_flag(tool, option)
         if tool == "man" and token.startswith(("-P", "-H")) and len(token) > 2:
             matched, payload = token[:2], token[2:]
         if matched:
@@ -1561,7 +1603,9 @@ def _execution_flag_findings(command: str):
             executable_name = os.path.basename(executable).lower()
             family = _interpreter_family(executable)
             is_program_bearing = (
-                family is not None or executable_name in _READ_TOOL_EXEC_FLAGS
+                family is not None
+                or _read_tool_name(executable_name) is not None
+                or executable_name in _READ_TOOL_MULTICALL
             )
             if tokens is None:
                 if is_program_bearing:
@@ -1581,9 +1625,14 @@ def _execution_flag_findings(command: str):
                 found, payload = _bash_exec_payload(tokens[1:])
                 if found:
                     yield ("shell command via -c/-lc flag", payload)
-            tool = executable_name
-            if tool in _READ_TOOL_EXEC_FLAGS:
-                finding = _read_tool_exec_flag(tool, tokens[1:])
+            tool = _read_tool_name(executable_name)
+            tool_args = tokens[1:]
+            if tool is None and executable_name in _READ_TOOL_MULTICALL and len(tokens) > 1:
+                tool = _read_tool_name(
+                    os.path.basename(_deobfuscate_shell_word_for_detection(tokens[1])).lower())
+                tool_args = tokens[2:]
+            if tool is not None:
+                finding = _read_tool_exec_flag(tool, tool_args)
                 if finding:
                     option, payload = finding
                     yield (f"arbitrary program execution via {tool} {option}", payload)
