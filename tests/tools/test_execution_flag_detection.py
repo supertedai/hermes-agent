@@ -17,6 +17,13 @@ from tools.approval import detect_dangerous_command, detect_hardline_command
 #: installed as `gnusort` (measured 2026-12-04, GNU coreutils 9.7). macOS ships
 #: Apple's sort. Pinning GNU grammar against a non-GNU binary measures the wrong
 #: program, so these tests resolve a GNU sort or skip and say why.
+#:
+#: In CI a missing GNU sort FAILS instead of skipping. A non-GNU sort turning
+#: this test red is how the runner-image change was found; a skip in the one
+#: environment the claim is measured in would make the next such change silent.
+#: (Detector gaps found while fixing this — `gnusort` is not treated as `sort`,
+#: and abbreviated long options like `--compress=` are not matched — are on
+#: card t_ffe25a42.)
 _GNU_CANDIDATES = {"sort": ("sort", "gnusort")}
 
 
@@ -40,6 +47,22 @@ def _resolve_tool(tool):
     return None, f"no GNU coreutils {tool} found (tried {', '.join(candidates)})"
 
 
+def _in_ci():
+    return any(os.environ.get(var, "").lower() in ("1", "true")
+               for var in ("CI", "GITHUB_ACTIONS"))
+
+
+def _require_tool(tool):
+    """The executable to run, or skip — but in CI, a GNU-grammar tool that does
+    not resolve is a failure, not a skip."""
+    executable, reason = _resolve_tool(tool)
+    if executable is None:
+        if tool in _GNU_CANDIDATES and _in_ci():
+            pytest.fail(f"{reason}; CI must measure the GNU grammar the detector models")
+        pytest.skip(reason)
+    return executable
+
+
 @pytest.mark.parametrize(
     ("argv", "stdin", "expected_returncode", "expected_output"),
     [
@@ -52,10 +75,7 @@ def test_real_read_tool_binaries_confirm_option_ownership(
     argv, stdin, expected_returncode, expected_output
 ):
     """Pin the CLI grammar that the approval detector models."""
-    executable, skip_reason = _resolve_tool(argv[0])
-    if executable is None:
-        pytest.skip(skip_reason)
-    argv = [executable, *argv[1:]]
+    argv = [_require_tool(argv[0]), *argv[1:]]
 
     completed = subprocess.run(argv, input=stdin, text=True, capture_output=True)
 
@@ -78,9 +98,7 @@ def test_real_binaries_execute_leading_dash_program_payload(
     tmp_path, tool, args, stdin, needs_tty
 ):
     """A PATH marker proves these binaries do not reparse '-program' as an option."""
-    executable, skip_reason = _resolve_tool(tool)
-    if executable is None:
-        pytest.skip(skip_reason)
+    executable = _require_tool(tool)
     if needs_tty and shutil.which("script") is None:
         pytest.skip("script is not installed")
 
