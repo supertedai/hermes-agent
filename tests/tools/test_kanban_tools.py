@@ -69,6 +69,49 @@ def worker_env(monkeypatch, tmp_path):
     return tid
 
 
+@pytest.mark.parametrize(
+    ("producer", "submitted", "expected"),
+    [("user", None, "orchestrator"),
+     ("opus-tankedommer", None, "orchestrator"),
+     ("evidensbro", None, "researcher"),
+     ("claude-code", "claude-code", "orchestrator"),
+     ("user", "reviewer", "reviewer")],
+)
+def test_triage_create_stamps_owner_at_write_path(monkeypatch, worker_env,
+                                                   producer, submitted, expected):
+    """The handler covers producers that bypass the pre-tool hook."""
+    monkeypatch.setenv("HERMES_PROFILE", producer)
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db as kb
+
+    out = json.loads(kt._handle_create({
+        "title": f"producer proof: {producer}",
+        "body": "controlled triage owner proof",
+        "triage": True,
+        **({"assignee": submitted} if submitted is not None else {}),
+    }))
+    assert out.get("task_id"), out
+    conn = kb.connect()
+    try:
+        row = kb.get_task(conn, out["task_id"])
+        assert row is not None
+        assert row.status == "triage"
+        assert row.assignee == expected
+        assert row.created_by == producer
+    finally:
+        conn.close()
+
+
+def test_non_triage_still_requires_assignee(monkeypatch, worker_env):
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    from tools import kanban_tools as kt
+    out = json.loads(kt._handle_create({"title": "missing owner"}))
+    assert "error" in out
+    assert "assignee is required" in out["error"]
+
+
+
 def test_show_defaults_to_env_task_id(worker_env):
     from tools import kanban_tools as kt
     out = kt._handle_show({})

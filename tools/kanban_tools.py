@@ -1194,11 +1194,39 @@ def _handle_attachments(args: dict, **kw) -> str:
         return tool_error(f"kanban_attachments: {e}")
 
 
+def _triage_owner(producer: str | None) -> str:
+    """Return the canonical owner for a newly created triage card.
+
+    ``created_by`` is stamped by this handler from the actual producer profile;
+    it is not caller-controlled task metadata.  Triage is the classification
+    lane, except for evidence producers which belong to research.  Keep the
+    mapping here so the tool/API path cannot bypass the hook's best-effort
+    owner stamp (the hook runs before this handler and historically missed
+    CLI/direct producer calls).
+    """
+    producer = (producer or "").strip().lower()
+    if producer in {"evidensbro", "helhetsvakt", "efc-ruter"}:
+        return "researcher"
+    return "orchestrator"
+
+
+def _owner_for_create(assignee: Any, *, triage: bool,
+                      producer: str | None) -> str | None:
+    """Preserve real owners; repair missing and obsolete triage owners."""
+    if not triage:
+        return str(assignee) if assignee else None
+    value = str(assignee or "").strip().lower()
+    if value and value != "claude-code":
+        return str(assignee)
+    return _triage_owner(producer)
+
+
 def _handle_create(args: dict, **kw) -> str:
     """Create a child task. Orchestrator workers use this to fan out.
 
     ``parents`` can be a list of task ids; dependency-gated promotion
-    works as usual.
+    works as usual.  Triage cards are owned at this final write path, using
+    the actual producer profile rather than relying only on a pre-tool hook.
     """
     delegated_err = _reject_delegated_child_mutation("kanban_create")
     if delegated_err:
@@ -1206,12 +1234,6 @@ def _handle_create(args: dict, **kw) -> str:
     title = args.get("title")
     if not title or not str(title).strip():
         return tool_error("title is required")
-    assignee = args.get("assignee")
-    if not assignee:
-        return tool_error(
-            "assignee is required — name the profile that should execute this "
-            "task (the dispatcher will only spawn tasks with an assignee)"
-        )
     body = args.get("body")
     parents = args.get("parents") or []
     tenant = args.get("tenant") or os.environ.get("HERMES_TENANT")
@@ -1248,6 +1270,15 @@ def _handle_create(args: dict, **kw) -> str:
     triage, bool_error = _parse_bool_arg(args, "triage")
     if bool_error:
         return tool_error(bool_error)
+    producer = os.environ.get("HERMES_PROFILE") or "worker"
+    assignee = _owner_for_create(
+        args.get("assignee"), triage=triage, producer=producer
+    )
+    if not assignee:
+        return tool_error(
+            "assignee is required for non-triage tasks — name the profile "
+            "that should execute this task"
+        )
     idempotency_key = args.get("idempotency_key")
     max_runtime_seconds = args.get("max_runtime_seconds")
     initial_status = args.get("initial_status") or "running"
@@ -1313,7 +1344,7 @@ def _handle_create(args: dict, **kw) -> str:
                     int(goal_max_turns) if goal_max_turns is not None else None
                 ),
                 initial_status=str(initial_status),
-                created_by=os.environ.get("HERMES_PROFILE") or "worker",
+                created_by=producer,
                 session_id=session_id,
             )
             new_task = kb.get_task(conn, new_tid)
@@ -1922,10 +1953,9 @@ KANBAN_CREATE_SCHEMA = {
             "assignee": {
                 "type": "string",
                 "description": (
-                    "Profile name that should execute this task "
-                    "(e.g. 'researcher-a', 'reviewer', 'writer'). "
-                    "Required — tasks without an assignee are never "
-                    "dispatched."
+                    "Profile name that should execute this task. Required for "
+                    "non-triage tasks; omitted triage tasks are stamped from "
+                    "the producer profile."
                 ),
             },
             "body": {
@@ -2078,7 +2108,7 @@ KANBAN_CREATE_SCHEMA = {
             },
             "board": _board_schema_prop(),
         },
-        "required": ["title", "assignee"],
+        "required": ["title"],
     },
 }
 
