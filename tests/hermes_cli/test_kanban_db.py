@@ -523,6 +523,10 @@ def test_delete_task_removes_task_and_cascades(kanban_home):
 def test_worktree_workspace_explicit_target_materializes_linked_worktree(kanban_home, tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
+    # An explicit workspace_path must live under a configured root (E4,
+    # t_ed836478). Binding the board to this repo is what an operator does for
+    # a real project; the test repo plays that role.
+    kb.write_board_metadata(None, default_workdir=str(repo))
     target = repo / ".worktrees" / "custom-task"
     branch = "wt/custom-task"
     with kb.connect() as conn:

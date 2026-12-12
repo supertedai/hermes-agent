@@ -103,6 +103,9 @@ def test_decompose_worktree_children_get_own_workspace(kanban_home):
 
 def test_resolve_worktree_falls_back_when_path_occupied(kanban_home, tmp_path):
     repo = _make_repo(tmp_path)
+    # The board must name the repo for an inherited absolute workspace_path to
+    # be legal (E4, t_ed836478); that is the operator's side of the contract.
+    kb.write_board_metadata(None, default_workdir=str(repo))
     occupied = _add_worktree(repo, repo / ".worktrees" / "sibling", "wt/sibling")
 
     with kb.connect() as conn:
