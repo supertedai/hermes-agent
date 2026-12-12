@@ -69,6 +69,13 @@ def test_cli_dispatch_passes_max_in_progress_from_config(isolated_kanban_home, m
     )
     assert captured.get("default_assignee") == "default"
     assert captured.get("max_in_progress_per_profile") == 2
+    # t_1c8aeed0: the CLI is a surface, and it says so. Without the label the
+    # claimed/spawned rows would carry the measured process chain alone, and a
+    # dispatch made by a supervisor THROUGH the CLI could not be told from a
+    # human's `hermes kanban dispatch` by the label the code knows it has.
+    assert captured.get("caller") == "cli", (
+        f"CLI dispatch must label the surface; got {captured.get('caller')!r}"
+    )
 
 
 def test_cli_max_flag_overrides_config_max_spawn(isolated_kanban_home, monkeypatch):
