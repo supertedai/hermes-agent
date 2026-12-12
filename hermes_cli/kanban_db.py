@@ -6515,6 +6515,12 @@ def workspace_anchor_roots() -> list[Path]:
 
 def _path_within(path: Path, root: Path) -> bool:
     """True when ``path`` is ``root`` or lives under it (both resolved)."""
+    if _IS_WINDOWS:
+        # Windows paths are case-insensitive; ``relative_to`` is not. Without
+        # this, a legitimately configured root would refuse its own paths
+        # whenever the drive or directory case differs.
+        path = Path(os.path.normcase(str(path)))
+        root = Path(os.path.normcase(str(root)))
     try:
         path.relative_to(root)
         return True
@@ -6560,13 +6566,12 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
         resolved_repo = repo_root.expanduser().resolve(strict=False)
     except OSError:
         resolved_repo = Path(repo_root).expanduser()
-    if not any(
-        _path_within(resolved_repo, root) for root in workspace_anchor_roots()
-    ):
+    roots = workspace_anchor_roots()
+    if not any(_path_within(resolved_repo, root) for root in roots):
         raise ValueError(
             f"refusing to run `git worktree add` in {str(repo_root)!r}: it is "
             f"outside every configured workspace root "
-            f"({', '.join(str(r) for r in workspace_anchor_roots()) or 'none'}). "
+            f"({', '.join(str(r) for r in roots) or 'none'}). "
             f"See {ALLOWED_WORKSPACE_ROOTS_ENV}."
         )
     target = target.expanduser()

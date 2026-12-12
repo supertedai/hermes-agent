@@ -304,6 +304,25 @@ def test_archived_board_does_not_widen_the_allowlist(kanban_home, tmp_path):
             kb.resolve_workspace(task)
 
 
+def test_anchor_that_does_not_exist_yet_still_anchors_its_repo(kanban_home, tmp_path):
+    """A configured folder that is not created yet must not shrink the allowlist.
+
+    ``default_workdir`` routinely names a path before it exists (repo not
+    cloned yet, folder added early). Probing the nearest existing ancestor keeps
+    the repo anchored; without it the gate would silently accept nothing but the
+    literally-configured path.
+    """
+    repo = _make_repo(tmp_path / "repo")
+    _bind_board_default_workdir(repo / "not-cloned-yet")
+    target = repo / "sibling"
+
+    with kb.connect() as conn:
+        task = _dir_task(conn, target)
+        ws = kb.resolve_workspace(task)
+
+    assert ws == target
+
+
 def test_workspace_anchor_roots_reports_the_configured_roots(kanban_home, tmp_path):
     """Operators (and the dashboard) can introspect what the gate accepts."""
     repo = _make_repo(tmp_path / "repo")
