@@ -6391,8 +6391,184 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
+#: Operator-configured extra roots for explicit ``dir``/``worktree``
+#: ``workspace_path`` values. ``os.pathsep``-separated (``:`` on POSIX).
+#: Read in the *dispatcher* process; a card creator cannot influence it.
+ALLOWED_WORKSPACE_ROOTS_ENV = "HERMES_KANBAN_ALLOWED_WORKSPACE_ROOTS"
+
+
+def _workspace_anchor_sources() -> list[tuple[str, str]]:
+    """Return ``(source, path)`` for every operator-configured anchor root.
+
+    Ordered most-explicit first so a refusal message reads sensibly. Every
+    entry is a path the *operator* chose — never a path a card supplied.
+    """
+    sources: list[tuple[str, str]] = []
+
+    env = os.environ.get(ALLOWED_WORKSPACE_ROOTS_ENV, "").strip()
+    if env:
+        for raw in env.split(os.pathsep):
+            raw = raw.strip()
+            if raw:
+                sources.append((ALLOWED_WORKSPACE_ROOTS_ENV, raw))
+
+    # Boards: ``default_workdir`` is the persistent project checkout a board
+    # is bound to, and ``hermes projects link`` mirrors the project's primary
+    # repo there. Archived boards are skipped — a retired board's stale path is
+    # configuration debris, not current operator intent.
+    try:
+        boards = list_boards(include_archived=False)
+    except Exception:
+        _log.warning(
+            "kanban: could not enumerate boards while building the workspace "
+            "allowlist; falling back to %s only",
+            ALLOWED_WORKSPACE_ROOTS_ENV,
+            exc_info=True,
+        )
+        boards = []
+    for meta in boards:
+        workdir = (meta.get("default_workdir") or "").strip()
+        if workdir:
+            sources.append(
+                (f"board {meta.get('slug')!r} default_workdir", workdir)
+            )
+
+    # Projects: the first-class register of repos the operator declared. The
+    # board mirror above is best-effort (``_sync_board_default_workdir``), so a
+    # project can exist whose primary repo no board names yet. Best-effort here
+    # too: a missing/unreadable projects DB must never block dispatch, and we
+    # must not create the DB just to read it.
+    try:
+        from hermes_cli import projects_db as _pdb
+
+        db_path = _pdb.projects_db_path()
+        if db_path.exists():
+            with _pdb.connect_closing(db_path) as pconn:
+                for proj in _pdb.list_projects(pconn, include_archived=False):
+                    primary = (proj.primary_path or "").strip()
+                    if primary:
+                        sources.append(
+                            (f"project {proj.slug!r} primary_path", primary)
+                        )
+    except Exception:
+        _log.debug(
+            "kanban: could not read projects DB while building the workspace "
+            "allowlist",
+            exc_info=True,
+        )
+    return sources
+
+
+def _git_toplevel_of_anchor(candidate: Path) -> Optional[Path]:
+    """Repo toplevel for a configured anchor, tolerating a not-yet-created path.
+
+    Boards are often bound to a project folder that may not exist yet (repo not
+    cloned, or a folder added before it was created). Probing the nearest
+    existing ancestor keeps the *repo* anchored instead of silently dropping the
+    toplevel and letting the allowlist shrink to a path nothing lives under.
+    """
+    probe = candidate
+    try:
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+    except OSError:
+        return None
+    if not probe.is_dir():
+        return None
+    return _git_toplevel(probe)
+
+
+def workspace_anchor_roots() -> list[Path]:
+    """Return the resolved roots an explicit ``workspace_path`` may live under.
+
+    Each configured anchor contributes itself *and* its git toplevel: the repo
+    — not the exact configured directory — is the unit of trust, because
+    ``_ensure_git_worktree`` runs ``git -C <repo> worktree add`` whose hooks
+    fire in the dispatcher process. Boards are commonly bound to a project
+    *folder*, so anchoring only the folder would refuse sibling directories of
+    the very repo the operator configured.
+
+    Malformed and non-absolute entries are skipped rather than raising: this
+    runs on the dispatch path, and a bad ``board.json`` must not take dispatch
+    down — it must only fail to widen the allowlist.
+    """
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    for _source, raw in _workspace_anchor_sources():
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            continue
+        expanded = [candidate]
+        toplevel = _git_toplevel_of_anchor(candidate)
+        if toplevel is not None:
+            expanded.append(toplevel)
+        for item in expanded:
+            try:
+                resolved = item.resolve(strict=False)
+            except OSError:
+                continue
+            if resolved not in seen:
+                seen.add(resolved)
+                roots.append(resolved)
+    return roots
+
+
+def _path_within(path: Path, root: Path) -> bool:
+    """True when ``path`` is ``root`` or lives under it (both resolved)."""
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def assert_workspace_path_allowed(task: Task, requested: Path, *, kind: str) -> None:
+    """Raise ``ValueError`` unless ``requested`` lives under a configured root.
+
+    The check runs on the *resolved* path so a symlink inside an allowed root
+    cannot be used to reach outside it. Called on the dispatch path, before
+    this process creates a directory or shells out to ``git``.
+    """
+    try:
+        resolved = requested.expanduser().resolve(strict=False)
+    except OSError:
+        resolved = requested.expanduser()
+    roots = workspace_anchor_roots()
+    if any(_path_within(resolved, root) for root in roots):
+        return
+    configured = ", ".join(str(root) for root in roots) or "(none configured)"
+    raise ValueError(
+        f"task {task.id} has {kind} workspace_path {str(requested)!r} which is "
+        f"outside every configured workspace root; refusing to create or run "
+        f"git in it from the dispatcher process. Configured roots: {configured}. "
+        f"Add a root by setting the board's default_workdir "
+        f"(default_workdir / `hermes kanban boards set-default-workdir`), by "
+        f"linking the repo as a project, or by listing it in "
+        f"{ALLOWED_WORKSPACE_ROOTS_ENV} (os.pathsep-separated) for the "
+        f"dispatcher process."
+    )
+
+
 def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``."""
+    # Choke point for the E4 finding (t_ed836478): this is the only place the
+    # dispatcher shells out to git against a repo a card nominated, and
+    # ``git worktree add`` fires ``reference-transaction``/``post-checkout``
+    # hooks in *that* repo — in this process, outside the sandbox. Refuse
+    # before the subprocess so a foreign repo is left completely untouched.
+    try:
+        resolved_repo = repo_root.expanduser().resolve(strict=False)
+    except OSError:
+        resolved_repo = Path(repo_root).expanduser()
+    if not any(
+        _path_within(resolved_repo, root) for root in workspace_anchor_roots()
+    ):
+        raise ValueError(
+            f"refusing to run `git worktree add` in {str(repo_root)!r}: it is "
+            f"outside every configured workspace root "
+            f"({', '.join(str(r) for r in workspace_anchor_roots()) or 'none'}). "
+            f"See {ALLOWED_WORKSPACE_ROOTS_ENV}."
+        )
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None:
@@ -6470,6 +6646,9 @@ def _resolve_worktree_workspace(
             f"task {task.id} has non-absolute worktree path "
             f"{task.workspace_path!r}; use an absolute path"
         )
+    # Security gate (E4, t_ed836478): below this line we shell out to git
+    # against a card-nominated repo. Refuse before any subprocess.
+    assert_workspace_path_allowed(task, requested, kind="worktree")
     requested_resolved = requested.resolve(strict=False)
 
     if requested.exists() and _is_linked_worktree_checkout(requested):
@@ -6522,7 +6701,12 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
       prevent confused-deputy traversal where ``../../../tmp/attacker``
       resolves against the dispatcher's CWD instead of a meaningful
       root.  Users who want a kanban-root-relative workspace should
-      compute the absolute path themselves.
+      compute the absolute path themselves.  The path must also live
+      under one of :func:`workspace_anchor_roots` (a board
+      ``default_workdir``, a project's primary repo, or an entry in
+      ``HERMES_KANBAN_ALLOWED_WORKSPACE_ROOTS``): the dispatcher creates
+      it and starts every run there, so an absolute path alone is not
+      enough authority for a card creator to choose it (E4, t_ed836478).
     - ``worktree``: a real linked git worktree. If ``workspace_path`` names
       a repo root, Hermes treats it as an anchor and materializes a linked
       worktree at ``<repo>/.worktrees/<task-id>``. If ``workspace_path`` names
@@ -6531,7 +6715,17 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
       and materializes ``<repo>/.worktrees/<task-id>`` per task; if no
       ``default_workdir`` is configured it raises rather than guessing from the
       dispatcher's CWD. When ``branch_name`` is empty, Hermes uses
-      ``wt/<task-id>``.
+      ``wt/<task-id>``.  An explicit path is held to the same
+      :func:`workspace_anchor_roots` allowlist as ``dir`` — materially more
+      important here, because ``git worktree add`` runs in the dispatcher
+      process and fires that repo's ``reference-transaction`` /
+      ``post-checkout`` hooks there, outside the sandbox.
+    - ``scratch``: deliberately NOT held to the allowlist, even when a legacy
+      row carries an explicit ``workspace_path``. Scratch never shells out —
+      it only ``mkdir -p``s — so it cannot execute anything in the dispatcher,
+      and the destructive half (``rmtree`` on completion) is already contained
+      by :func:`_is_managed_scratch_path`. Gating it would refuse legacy
+      scratch paths without reducing the hook surface this card closes.
 
     Persist the resolved path back to the task row via ``set_workspace_path``
     so subsequent runs reuse the same directory.
@@ -6564,6 +6758,10 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
                 f"{task.workspace_path!r}; use an absolute path "
                 f"(relative paths are ambiguous against the dispatcher's CWD)"
             )
+        # Security gate (E4, t_ed836478): the dispatcher creates this directory
+        # and every run starts there, so limit it to operator-configured roots
+        # instead of trusting a path the card creator chose.
+        assert_workspace_path_allowed(task, p, kind="dir")
         p.mkdir(parents=True, exist_ok=True)
         return p
     if kind == "worktree":
