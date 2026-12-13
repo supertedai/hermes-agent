@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import shlex
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -710,7 +711,7 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
         help="One dispatcher pass: reclaim stale, promote ready, spawn workers",
     )
     p_disp.add_argument("--dry-run", action="store_true",
-                        help="Don't actually spawn processes; just print what would happen")
+                        help="Read-only preview from the current queue; no reclaim, promotion, or spawning")
     p_disp.add_argument("--max", type=int, default=None,
                         help="Cap number of spawns this pass")
     p_disp.add_argument("--failure-limit", type=int,
@@ -1035,6 +1036,9 @@ def kanban_command(args: argparse.Namespace) -> int:
         # without ever reaching the repair path.
         if action == "repair":
             return _cmd_repair(args)
+        # A preview must not initialize, migrate, or repair the board DB.
+        if action == "dispatch" and args.dry_run:
+            return _cmd_dispatch(args)
         try:
             kb.init_db()
         except Exception as exc:
@@ -2471,16 +2475,30 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         max_in_progress_per_profile = None
         max_in_progress = None
         max_spawn = getattr(args, "max", None)
-    with kb.connect_closing() as conn:
-        res = kb.dispatch_once(
-            conn,
-            dry_run=args.dry_run,
-            max_spawn=max_spawn,
-            max_in_progress=max_in_progress,
-            failure_limit=getattr(args, "failure_limit", kb.DEFAULT_SPAWN_FAILURE_LIMIT),
-            default_assignee=default_assignee,
-            max_in_progress_per_profile=max_in_progress_per_profile,
-        )
+    try:
+        if args.dry_run:
+            uri = kb.kanban_db_path().resolve().as_uri() + "?mode=ro"
+            connection = contextlib.closing(sqlite3.connect(uri, uri=True))
+        else:
+            connection = kb.connect_closing()
+        with connection as conn:
+            if args.dry_run:
+                conn.row_factory = sqlite3.Row
+                conn.execute("BEGIN")  # Keep all preview reads on one snapshot.
+            res = kb.dispatch_once(
+                conn,
+                dry_run=args.dry_run,
+                max_spawn=max_spawn,
+                max_in_progress=max_in_progress,
+                failure_limit=getattr(args, "failure_limit", kb.DEFAULT_SPAWN_FAILURE_LIMIT),
+                default_assignee=default_assignee,
+                max_in_progress_per_profile=max_in_progress_per_profile,
+            )
+    except sqlite3.Error as exc:
+        if not args.dry_run:
+            raise
+        print(f"kanban: could not read database for dispatch preview: {exc}", file=sys.stderr)
+        return 1
     if getattr(args, "json", False):
         print(json.dumps({
             "reclaimed": res.reclaimed,
@@ -2502,6 +2520,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "auto_assigned_default": res.auto_assigned_default,
         }, indent=2))
         return 0
+    if args.dry_run:
+        print("Read-only preview of the current queue (maintenance skipped).")
     print(f"Reclaimed:    {res.reclaimed}")
     print(f"Crashed:      {len(res.crashed)}")
     if res.crashed:
