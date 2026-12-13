@@ -35,6 +35,7 @@ def test_cli_dispatch_passes_max_in_progress_from_config(isolated_kanban_home, m
     unreachable from the CLI even though it works from the gateway."""
     from hermes_cli import kanban as kb_cli
     from hermes_cli import kanban_db
+    kanban_db.init_db()
 
     # Configure max_in_progress in the loaded config.
     fake_config = {
@@ -76,6 +77,7 @@ def test_cli_max_flag_overrides_config_max_spawn(isolated_kanban_home, monkeypat
     The CLI flag is the explicit operator signal; config is the default."""
     from hermes_cli import kanban as kb_cli
     from hermes_cli import kanban_db
+    kanban_db.init_db()
 
     fake_config = {"kanban": {"max_spawn": 10}}
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: fake_config)
