@@ -2088,8 +2088,15 @@ def _iter_shell_command_starts(command: str):
         i += 1
 
     seen: set[int] = set()
+    run_from = run_to = -1
     for start in starts:
-        start = _skip_shell_whitespace(command, start)
+        # Each newline of a blank-line run is a start that skips to the same
+        # word: reuse the last skip when the start falls inside the run it
+        # covered instead of rescanning the run per newline (quadratic on
+        # whitespace-heavy heredocs; same idea as Hermes v1's scanner).
+        if not run_from <= start <= run_to:
+            run_from, run_to = start, _skip_shell_whitespace(command, start)
+        start = run_to
         if start < len(command) and start not in seen:
             seen.add(start)
             yield start
