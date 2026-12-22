@@ -213,11 +213,15 @@ def test_dispatch_tick_runs_wal_checkpoint_at_interval(tmp_path, monkeypatch):
     conn = kb.connect(db_path=db_path)
     proxy = _ConnProxy(conn, executed)
     try:
-        kb.dispatch_once(proxy, spawn_fn=lambda *a, **k: None, dry_run=True)
+        # All fixture cards are unassigned, so real ticks cannot spawn workers.
+        kb.dispatch_once(proxy, dry_run=True)
+        assert not executed, "preview must not checkpoint or consume the interval"
+
+        kb.dispatch_once(proxy)
         assert len(executed) == 1, "first tick should checkpoint"
 
-        kb.dispatch_once(proxy, spawn_fn=lambda *a, **k: None, dry_run=True)
-        kb.dispatch_once(proxy, spawn_fn=lambda *a, **k: None, dry_run=True)
+        kb.dispatch_once(proxy)
+        kb.dispatch_once(proxy)
         assert len(executed) == 1, "ticks inside the interval must not checkpoint"
 
         # Age the per-path timestamp past the interval → next tick fires.
@@ -225,7 +229,7 @@ def test_dispatch_tick_runs_wal_checkpoint_at_interval(tmp_path, monkeypatch):
         kb._LAST_WAL_CHECKPOINT[key] -= (
             kb._WAL_CHECKPOINT_INTERVAL_SECONDS + 1.0
         )
-        kb.dispatch_once(proxy, spawn_fn=lambda *a, **k: None, dry_run=True)
+        kb.dispatch_once(proxy)
         assert len(executed) == 2, "tick after the interval should checkpoint"
         assert all("TRUNCATE" in sql.upper() for sql in executed)
     finally:

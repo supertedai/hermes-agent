@@ -38,6 +38,43 @@ def kanban_home(tmp_path, monkeypatch):
 # run_slash smoke tests (end-to-end via the same entry both CLI and gateway use)
 # ---------------------------------------------------------------------------
 
+def test_dispatch_dry_run_preserves_stale_claim(kanban_home, monkeypatch, capsys):
+    db_path = kanban_home / "preview.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+    kanban_home.joinpath("config.yaml").write_text(
+        "kanban:\n  max_in_progress_per_profile: 1\n", encoding="utf-8"
+    )
+    with kb.connect_closing() as conn:
+        running = kb.create_task(conn, title="Stale heartbeat", assignee="default")
+        assert kb.claim_task(conn, running, claimer="preview-worker:1")
+        waiting = kb.create_task(conn, title="Waiting for slot", assignee="default")
+        conn.execute(
+            "UPDATE tasks SET claim_expires = 2, last_heartbeat_at = 1 WHERE id = ?",
+            (running,),
+        )
+        before = tuple(conn.iterdump())
+        parser = argparse.ArgumentParser(prog="hermes")
+        kc.build_parser(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(
+            ["kanban", "--board", "default", "dispatch", "--dry-run", "--max", "10", "--json"]
+        )
+        assert kc.kanban_command(args) == 0
+        assert tuple(conn.iterdump()) == before
+    result = json.loads(capsys.readouterr().out)
+    assert result["reclaimed"] == 0
+    assert result["spawned"] == []
+    assert result["skipped_per_profile_capped"] == [
+        {"task_id": waiting, "assignee": "default", "current": 1}
+    ]
+
+
+def test_dispatch_dry_run_does_not_create_missing_db(kanban_home, monkeypatch):
+    db_path = kanban_home / "missing-parent" / "missing.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+    output = kc.run_slash("--board default dispatch --dry-run")
+    assert not db_path.parent.exists()
+    assert "could not read database for dispatch preview" in output
+
 
 
 def test_kanban_list_json_includes_session_id(kanban_home):
