@@ -92,6 +92,8 @@ from typing import Any, Iterable, Mapping, Optional
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from toolsets import get_toolset_names
 
+from hermes_cli import kanban_caller as _caller
+
 _log = logging.getLogger(__name__)
 
 
@@ -4135,15 +4137,23 @@ def claim_task(
     *,
     ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,
+    caller: Optional[str] = None,
 ) -> Optional[Task]:
     """Atomically transition ``ready -> running``.
 
     Returns the claimed ``Task`` on success, ``None`` if the task was
     already claimed (or is not in ``ready`` status).
+
+    ``caller`` labels the surface that asked for the claim (``cli``,
+    ``gateway``, ...). It is written into the ``claimed`` event beside a
+    MEASURED process identity (:mod:`hermes_cli.kanban_caller`), so a start
+    outside the dispatcher's own bookkeeping still names who made it. An absent
+    label is ``unmeasured`` — never a guessed default.
     """
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
+    avsender = _caller.identify(caller)
     with write_txn(conn):
         # Structural invariant: never transition ready -> running while any
         # parent is not yet 'done'. This is the single enforcement point
@@ -4237,7 +4247,7 @@ def claim_task(
         )
         _append_event(
             conn, task_id, "claimed",
-            {"lock": lock, "expires": expires, "run_id": run_id},
+            {"lock": lock, "expires": expires, "run_id": run_id, "caller": avsender},
             run_id=run_id,
         )
         claimed = get_task(conn, task_id)
@@ -4257,6 +4267,7 @@ def claim_review_task(
     *,
     ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,
+    caller: Optional[str] = None,
 ) -> Optional[Task]:
     """Atomically transition ``review -> running``.
 
@@ -4269,10 +4280,14 @@ def claim_review_task(
 
     Creates a new run entry so the review agent's lifecycle is tracked
     independently from the original worker run.
+
+    ``caller`` behaves as in :func:`claim_task`: the ``claimed`` event carries
+    the measured caller beside ``source_status``.
     """
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
+    avsender = _caller.identify(caller)
     with write_txn(conn):
         cur = conn.execute(
             """
@@ -4320,7 +4335,7 @@ def claim_review_task(
         _append_event(
             conn, task_id, "claimed",
             {"lock": lock, "expires": expires, "run_id": run_id,
-             "source_status": "review"},
+             "source_status": "review", "caller": avsender},
             run_id=run_id,
         )
         return get_task(conn, task_id)
@@ -7872,13 +7887,20 @@ def _record_spawn_failure(
     )
 
 
-def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int) -> None:
+def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int, *,
+                    caller: Optional[str] = None) -> None:
     """Record the spawned child's pid + emit a ``spawned`` event.
 
     The event's payload carries the pid so a human reading ``hermes kanban
     tail`` can correlate log lines with OS-level traces without opening
     the drawer.
+
+    It also carries WHO spawned it: the measured identity of this dispatcher and
+    up to three ancestors (:mod:`hermes_cli.kanban_caller`), labelled with
+    ``caller`` when the surface is known. The child's pid alone proves a start
+    happened, not who asked for it.
     """
+    avsender = _caller.identify(caller)
     with write_txn(conn):
         conn.execute(
             "UPDATE tasks SET worker_pid = ? WHERE id = ?",
@@ -7890,7 +7912,8 @@ def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int) -> None:
                 "UPDATE task_runs SET worker_pid = ? WHERE id = ?",
                 (int(pid), run_id),
             )
-        _append_event(conn, task_id, "spawned", {"pid": int(pid)}, run_id=run_id)
+        _append_event(conn, task_id, "spawned",
+                      {"pid": int(pid), "caller": avsender}, run_id=run_id)
 
 
 def _clear_failure_counter(conn: sqlite3.Connection, task_id: str) -> None:
@@ -8120,6 +8143,7 @@ def dispatch_once(
     board: Optional[str] = None,
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
+    caller: Optional[str] = None,
 ) -> DispatchResult:
     """Run one dispatcher tick under the board's single-writer lock.
 
@@ -8154,6 +8178,7 @@ def dispatch_once(
             board=board,
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
+            caller=caller,
         )
     with _dispatch_tick_lock(db_path) as held:
         if not held:
@@ -8170,6 +8195,7 @@ def dispatch_once(
             board=board,
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
+            caller=caller,
         )
         # Still under the dispatch lock: opportunistically truncate the WAL
         # at a coarse interval so it cannot grow unbounded between restarts.
@@ -8190,6 +8216,7 @@ def _dispatch_once_locked(
     board: Optional[str] = None,
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
+    caller: Optional[str] = None,
 ) -> DispatchResult:
     """Run one dispatcher tick.
 
@@ -8434,7 +8461,7 @@ def _dispatch_once_locked(
                     _per_profile_running.get(row_assignee, 0) + 1
                 )
             continue
-        claimed = claim_task(conn, row["id"], ttl_seconds=ttl_seconds)
+        claimed = claim_task(conn, row["id"], ttl_seconds=ttl_seconds, caller=caller)
         if claimed is None:
             continue
         try:
@@ -8471,7 +8498,7 @@ def _dispatch_once_locked(
             except (TypeError, ValueError):
                 pid = _spawn(claimed, str(workspace))
             if pid:
-                _set_worker_pid(conn, claimed.id, int(pid))
+                _set_worker_pid(conn, claimed.id, int(pid), caller=caller)
             # NOTE: we intentionally do NOT reset consecutive_failures
             # here. A successful spawn proves the worker can start but
             # doesn't prove the run will succeed. Under unified
@@ -8526,7 +8553,7 @@ def _dispatch_once_locked(
         if dry_run:
             result.spawned.append((row["id"], row["assignee"], ""))
             continue
-        claimed = claim_review_task(conn, row["id"], ttl_seconds=ttl_seconds)
+        claimed = claim_review_task(conn, row["id"], ttl_seconds=ttl_seconds, caller=caller)
         if claimed is None:
             continue
         try:
@@ -8566,7 +8593,7 @@ def _dispatch_once_locked(
             except (TypeError, ValueError):
                 pid = _spawn(claimed, str(workspace))
             if pid:
-                _set_worker_pid(conn, claimed.id, int(pid))
+                _set_worker_pid(conn, claimed.id, int(pid), caller=caller)
             result.spawned.append((claimed.id, claimed.assignee or "", str(workspace)))
             spawned += 1
         except Exception as exc:
@@ -9123,6 +9150,7 @@ def run_daemon(
                     conn,
                     max_spawn=max_spawn,
                     failure_limit=failure_limit,
+                    caller="daemon",
                 )
             if on_tick is not None:
                 try:
