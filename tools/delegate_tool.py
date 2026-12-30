@@ -1220,6 +1220,7 @@ def _build_child_agent(
     # 'leaf' (default) cannot; 'orchestrator' retains the delegation
     # toolset subject to depth/kill-switch bounds applied below.
     role: str = "leaf",
+    isolate_context: bool = False,
 ):
     """
     Build a child AIAgent on the main thread (thread-safe construction).
@@ -1506,9 +1507,10 @@ def _build_child_agent(
     if isinstance(child_max_tokens, int):
         child_optional_kwargs["max_tokens"] = child_max_tokens
 
+    from agent.delegated_context_isolation import scoped_context_isolation
     from agent.delegation_context import delegated_child_context
 
-    with delegated_child_context():
+    with delegated_child_context(), scoped_context_isolation(isolate_context):
         child = AIAgent(
             base_url=effective_base_url,
             api_key=effective_api_key,
@@ -1520,7 +1522,9 @@ def _build_child_agent(
             max_iterations=max_iterations,
 
             reasoning_config=child_reasoning,
-            prefill_messages=getattr(parent_agent, "prefill_messages", None),
+            prefill_messages=(
+                None if isolate_context else getattr(parent_agent, "prefill_messages", None)
+            ),
             fallback_model=parent_fallback,
             enabled_toolsets=child_toolsets,
             disabled_toolsets=child_disabled_toolsets,
@@ -1550,6 +1554,7 @@ def _build_child_agent(
             iteration_budget=None,  # fresh budget per subagent
             **child_optional_kwargs,
         )
+    child._isolate_delegated_context = isolate_context
     child._print_fn = getattr(parent_agent, "_print_fn", None)
     # Now the child exists, its session id can ride on every relayed event
     # (including the spawn_requested below — first emit happens after this).
@@ -2182,9 +2187,13 @@ def _run_single_child(
 
         def _run_with_thread_capture():
             _worker_thread_holder["t"] = threading.current_thread()
+            from agent.delegated_context_isolation import scoped_context_isolation
             from agent.delegation_context import delegated_child_context
 
-            with delegated_child_context(str(getattr(child, "session_id", "") or "")):
+            with (
+                delegated_child_context(str(getattr(child, "session_id", "") or "")),
+                scoped_context_isolation(getattr(child, "_isolate_delegated_context", False)),
+            ):
                 return child.run_conversation(
                     user_message=goal,
                     task_id=child_task_id,
@@ -2791,6 +2800,8 @@ def delegate_task(
     role: Optional[str] = None,
     background: Optional[bool] = None,
     parent_agent=None,
+    *,
+    isolate_context: bool = False,
 ) -> str:
     """
     Spawn one or more child agents to handle delegated tasks.
@@ -2808,6 +2819,8 @@ def delegate_task(
     """
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
+    if not isinstance(isolate_context, bool):
+        return tool_error("isolate_context must be a boolean.")
 
     # Operator-controlled kill switch — lets the TUI freeze new fan-out
     # when a runaway tree is detected, without interrupting already-running
@@ -2968,6 +2981,7 @@ def delegate_task(
             override_acp_command=creds.get("command"),
             override_acp_args=creds.get("args"),
             role=effective_role,
+            isolate_context=isolate_context,
         )
         # Tee the child's progress events into its live transcript log.
         # wrap_progress_callback preserves the inner callback contract
@@ -3902,6 +3916,14 @@ DELEGATE_TASK_SCHEMA = {
                 "enum": ["leaf", "orchestrator"],
                 "description": "(rebuilt at get_definitions() time)",
             },
+            "isolate_context": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "For this launch only, omit inherited prefill and identify children "
+                    "to cooperating pre-tool context hooks. Does not change permissions."
+                ),
+            },
             "background": {
                 "type": "boolean",
                 "description": (
@@ -3975,6 +3997,7 @@ registry.register(
         role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")),
         parent_agent=kw.get("parent_agent"),
+        isolate_context=args.get("isolate_context", False),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",
