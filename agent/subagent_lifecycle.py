@@ -59,6 +59,7 @@ class SubagentLaunchRequest:
     correlation_id: Optional[str] = None
     metadata: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+    isolate_context: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,6 +234,7 @@ class SubagentLifecycleService:
             task_count=1,
             parent_agent=parent,
             role=request.role,
+            isolate_context=request.isolate_context,
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
         if not subagent_id:
@@ -496,6 +498,8 @@ class SubagentLifecycleService:
             )
         if request.role not in {"leaf", "orchestrator"}:
             raise SubagentLifecycleError("role must be 'leaf' or 'orchestrator'.")
+        if not isinstance(request.isolate_context, bool):
+            raise SubagentLifecycleError("isolate_context must be a boolean.")
         if request.timeout_seconds is not None:
             raise SubagentLifecycleError(
                 "Per-launch timeout is not supported; configure delegation timeout explicitly."

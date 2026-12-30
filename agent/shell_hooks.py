@@ -538,6 +538,13 @@ def _serialize_payload(event: str, kwargs: Dict[str, Any]) -> str:
     """Render the stdin JSON payload.  Unserialisable values are
     stringified via ``default=str`` rather than dropped."""
     extras = {k: v for k, v in kwargs.items() if k not in _TOP_LEVEL_PAYLOAD_KEYS}
+    if event == "pre_tool_call":
+        from agent.delegated_context_isolation import is_isolated_delegated_child
+
+        # Reserved metadata: derive it from execution, not from caller input.
+        extras.pop("isolated_delegated_child", None)
+        if is_isolated_delegated_child():
+            extras["isolated_delegated_child"] = True
     try:
         cwd = str(Path.cwd())
     except OSError:
